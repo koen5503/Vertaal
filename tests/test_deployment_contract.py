@@ -1014,6 +1014,36 @@ class TestDeploymentContract(unittest.TestCase):
 
         self.assertRegex(trans_src, r"client\.chat\([\s\S]*?keep_alive=-1")
 
+    def test_boot_step1_does_not_gate_apt_on_ffmpeg(self):
+        """Verify boot.sh Step [1/8] checks essential tools (curl, ps, zstd) but does not gate apt on ffmpeg."""
+        step1_boot = re.search(r"=== \[1/8\].*?(?==== \[2/8\])", self.boot_src, re.DOTALL)
+        self.assertIsNotNone(step1_boot, "boot.sh must contain step [1/8]")
+        step1_boot_text = step1_boot.group(0)
+
+        condition_match = re.search(r"if\s+(!\s+command\s+-v\s+[^;]+);\s+then", step1_boot_text)
+        self.assertIsNotNone(condition_match, "boot.sh step [1/8] must have an essential tool condition check")
+        condition_text = condition_match.group(1)
+        self.assertIn("command -v curl", condition_text)
+        self.assertIn("command -v ps", condition_text)
+        self.assertIn("command -v zstd", condition_text)
+        self.assertNotIn("command -v ffmpeg", condition_text, "boot.sh step [1/8] must NOT gate apt-get update on ffmpeg")
+
+    def test_runpod_server_uvicorn_runs_app_object_not_string(self):
+        """Verify runpod_server.py passes app object directly to uvicorn.run to prevent double-import VRAM OOM."""
+        runpod_server_path = os.path.join(self.project_root, "runpod_server.py")
+        with open(runpod_server_path, "r", encoding="utf-8") as f:
+            server_src = f.read()
+
+        # Must not pass "runpod_server:app" or 'runpod_server:app'
+        self.assertNotIn('"runpod_server:app"', server_src)
+        self.assertNotIn("'runpod_server:app'", server_src)
+        # Must pass app object
+        self.assertRegex(
+            server_src,
+            r"uvicorn\.run\(\s*app,",
+            "runpod_server.py must pass app object directly to uvicorn.run to prevent duplicate Whisper instantiation",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

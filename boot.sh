@@ -66,7 +66,7 @@ if [ -x "/workspace/bin/zstd" ] && ! command -v zstd >/dev/null 2>&1; then
     mkdir -p /usr/local/bin
     ln -sf /workspace/bin/zstd /usr/local/bin/zstd
 fi
-if ! command -v curl >/dev/null 2>&1 || ! command -v ps >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
+if ! command -v curl >/dev/null 2>&1 || ! command -v ps >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
     apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl procps zstd ffmpeg libsndfile1
 fi
 now=$(date +%s)

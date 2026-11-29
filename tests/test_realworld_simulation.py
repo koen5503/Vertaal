@@ -1534,6 +1534,124 @@ cat: /workspace/setup_fatal.log
                     sys.modules[m] = mod
             sys.modules.pop("runpod_server", None)
 
+    def test_runpod_server_main_executes_single_whisper_and_passes_app_object(self):
+        """Behavioural test running runpod_server.py as __main__ to guarantee WhisperModel is loaded only once and app object passed to uvicorn."""
+        import runpy
+        import sys
+
+        saved_modules = {
+            m: sys.modules.get(m)
+            for m in ["faster_whisper", "ollama", "fastapi", "uvicorn", "runpod_server"]
+        }
+        try:
+            mock_fw = MagicMock()
+            mock_whisper_cls = MagicMock()
+            mock_fw.WhisperModel = mock_whisper_cls
+
+            mock_ollama = MagicMock()
+            mock_uvicorn = MagicMock()
+            mock_fastapi = MagicMock()
+            class MockWSDisconnect(Exception):
+                pass
+            mock_fastapi.WebSocketDisconnect = MockWSDisconnect
+
+            sys.modules["faster_whisper"] = mock_fw
+            sys.modules["ollama"] = mock_ollama
+            sys.modules["uvicorn"] = mock_uvicorn
+            sys.modules["fastapi"] = mock_fastapi
+
+            if "runpod_server" in sys.modules:
+                del sys.modules["runpod_server"]
+
+            with patch("urllib.request.urlopen"):
+                runpy.run_path("runpod_server.py", run_name="__main__")
+
+            # Assert WhisperModel was instantiated exactly once
+            self.assertEqual(
+                mock_whisper_cls.call_count,
+                1,
+                f"WhisperModel must be instantiated exactly once, got {mock_whisper_cls.call_count}",
+            )
+
+            # Assert uvicorn.run was called
+            self.assertTrue(mock_uvicorn.run.called, "uvicorn.run must be called in __main__")
+            first_arg = mock_uvicorn.run.call_args[0][0]
+            # Must pass the app object directly, NOT a module string like "runpod_server:app"
+            self.assertFalse(
+                isinstance(first_arg, str),
+                f"uvicorn.run must receive app object, not string '{first_arg}' which triggers duplicate import OOM",
+            )
+            self.assertEqual(mock_uvicorn.run.call_args.kwargs.get("port"), 8000)
+            self.assertEqual(mock_uvicorn.run.call_args.kwargs.get("host"), "0.0.0.0")
+        finally:
+            for m, mod in saved_modules.items():
+                if mod is None:
+                    sys.modules.pop(m, None)
+                else:
+                    sys.modules[m] = mod
+            sys.modules.pop("runpod_server", None)
+
+    def test_boot_timeout_terminates_stuck_pod_and_saves_local_log(self):
+        """When 96-step polling loop times out, stuck pod is terminated, telemetry broadcast, and failure log saved."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp_log_dir:
+            terminated_pods = []
+            broadcast_messages = []
+            mock_engine = MagicMock()
+            mock_engine.is_paused = False
+            mock_engine.broadcast = AsyncMock(side_effect=lambda msg: broadcast_messages.append(msg))
+
+            stt_engine = RunPodSTTEngine(engine=mock_engine)
+
+            # Mock successful deployment that sets an active pod ID
+            async def mock_manage():
+                stt_engine.active_pod_id = "pod-stuck-timeout-999"
+                return True
+
+            stt_engine.manage_runpod_deployment = mock_manage
+            # discover_runpod_url returns None (server never gets assigned endpoint)
+            stt_engine.discover_runpod_url = MagicMock(return_value=None)
+            stt_engine._probe_endpoint = MagicMock(return_value=False)
+            stt_engine.terminate_runpod_pod = MagicMock(side_effect=lambda p_id: terminated_pods.append(p_id))
+
+            captured_raw = "Building Docker layer...\nPulling model weights...\nCUDA error: host unresponsive\n"
+            stt_engine.fetch_pod_logs = MagicMock(return_value=("INITIALIZING", "INITIALIZING", captured_raw))
+
+            # Make asyncio.sleep fast (no-op)
+            async def fast_sleep(s):
+                pass
+
+            test_env = {
+                "RUNPOD_LOG_DIR": temp_log_dir,
+            }
+
+            async def run_sim():
+                with patch.dict(os.environ, test_env), \
+                     patch("asyncio.sleep", side_effect=fast_sleep):
+                    return await stt_engine._deploy_and_wait_for_pod(deploy_retry_sec=1)
+
+            res = asyncio.run(run_sim())
+
+            # 1. Assert _deploy_and_wait_for_pod returns None on timeout
+            self.assertIsNone(res)
+            # 2. Assert stuck pod was terminated
+            self.assertEqual(terminated_pods, ["pod-stuck-timeout-999"])
+            # 3. Assert active_pod_id cleared to None
+            self.assertIsNone(stt_engine.active_pod_id)
+            # 4. Assert TIMEOUT telemetry was broadcast
+            timeout_telemetry = [b for b in broadcast_messages if b.get("status") == "TIMEOUT"]
+            self.assertGreaterEqual(len(timeout_telemetry), 1)
+            self.assertIn("Time-out", timeout_telemetry[-1]["stage"])
+            # 5. Assert failure log file was created in temp_log_dir
+            log_files = [f for f in os.listdir(temp_log_dir) if f.endswith(".log")]
+            self.assertEqual(len(log_files), 1)
+            with open(os.path.join(temp_log_dir, log_files[0]), "r", encoding="utf-8") as f:
+                log_content = f.read()
+            self.assertIn("pod-stuck-timeout-999", log_content)
+            self.assertIn("Boot timeout", log_content)
+            self.assertIn("CUDA error: host unresponsive", log_content)
+
 
 if __name__ == "__main__":
     unittest.main()

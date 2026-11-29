@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+import datetime
 import difflib
 import json
 import os
@@ -1250,6 +1251,52 @@ class RunPodSTTEngine(BaseSTTEngine):
                 except Exception as e:
                     print(f"[RunPod Boot Telemetry] Error broadcasting: {e}")
 
+    def _save_boot_failure_log(
+        self,
+        pod_id: Optional[str],
+        reason: str,
+        raw_logs: str,
+        clean_lines: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        """Persist container boot logs locally upon fatal error or timeout for post-mortem analysis."""
+        try:
+            log_dir = os.getenv("RUNPOD_LOG_DIR", "logs")
+            os.makedirs(log_dir, exist_ok=True)
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_pod_id = pod_id or "unknown"
+            filename = f"runpod_boot_failure_{timestamp}_{safe_pod_id}.log"
+            filepath = os.path.join(log_dir, filename)
+
+            content = [
+                "=== RunPod Boot Failure Log ===",
+                f"Timestamp: {datetime.datetime.now().isoformat()}",
+                f"Pod ID: {pod_id or 'None'}",
+                f"GPU Name: {self.active_gpu_name or 'unknown'}",
+                f"Reason: {reason}",
+                "",
+                "--- Condensed Output ---",
+            ]
+            if clean_lines:
+                content.extend(clean_lines)
+            else:
+                content.append("(None)")
+
+            content.extend([
+                "",
+                "--- Raw Container Logs ---",
+                raw_logs or "(Empty)",
+                "",
+            ])
+
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write("\n".join(content))
+
+            print(f"[RunPod Logs] Saved failure log to: {filepath}")
+            return filepath
+        except Exception as e:
+            print(f"[RunPod Logs] Failed to write boot failure log: {e}")
+            return None
+
     async def stop(self) -> None:
         """Stop streaming and terminate remote RunPod pod."""
         await self.stop_runpod_pod()
@@ -1293,6 +1340,9 @@ class RunPodSTTEngine(BaseSTTEngine):
         start_wait = time.time()
         await self.broadcast_boot_telemetry(self.active_pod_id, "Pod initialiseren... (0s verlopen)", "INITIALIZING", ["Pod actief/aangemaakt. Wachten op netwerk en containers..."])
         wss_url = None
+        last_raw_logs = ""
+        last_clean_lines = []
+        is_server_listening = False
         for i in range(96):
             if self.intentional_shutdown or bool(getattr(self.engine, "is_paused", False) is True):
                 break
@@ -1306,6 +1356,8 @@ class RunPodSTTEngine(BaseSTTEngine):
             if self.active_pod_id:
                 last_status, desired_status, raw_logs = await loop.run_in_executor(None, self.fetch_pod_logs, self.active_pod_id)
                 stage, clean_lines = self.condense_runpod_logs(raw_logs)
+                last_raw_logs = raw_logs
+                last_clean_lines = clean_lines
                 detailed_stage = f"{stage} ({elapsed_sec}s verlopen)" if "verlopen" not in stage else stage
                 await self.broadcast_boot_telemetry(self.active_pod_id, detailed_stage, last_status or desired_status, clean_lines)
                 print(f"[RunPod Boot] {detailed_stage}")
@@ -1322,6 +1374,12 @@ class RunPodSTTEngine(BaseSTTEngine):
                     self.circuit_breaker_tripped = True
                     self.is_permanent_deploy_error = True
                     self.last_deploy_error = "Circuit Breaker: setup_once.sh is 3x achter elkaar gefaald. Automatische herstart geblokkeerd."
+                    self._save_boot_failure_log(
+                        self.active_pod_id,
+                        self.last_deploy_error,
+                        raw_logs,
+                        clean_lines
+                    )
                     await self.broadcast_boot_telemetry(
                         self.active_pod_id,
                         "FATAL: Circuit Breaker geactiveerd (setup 3x gefaald)",
@@ -1358,10 +1416,34 @@ class RunPodSTTEngine(BaseSTTEngine):
             else:
                 print(f"  ...pod network assigned ({wss_url}), waiting for server startup / Whisper load ({elapsed_sec}s)...")
 
-        if not wss_url:
+        if not wss_url or not is_server_listening:
             elapsed_sec = int(time.time() - start_wait)
-            print(f"[RunPod] Timeout: Pod did not become ready in time ({elapsed_sec}s).")
-            await self.broadcast_boot_telemetry(self.active_pod_id, f"Time-out: Pod niet tijdig gereed ({elapsed_sec}s)", "TIMEOUT", [f"Time-out bereikt na {elapsed_sec}s."])
+            is_paused_or_shutdown = self.intentional_shutdown or bool(getattr(self.engine, "is_paused", False) is True)
+            if not is_paused_or_shutdown:
+                timeout_reason = f"Boot timeout after {elapsed_sec}s"
+                print(f"[RunPod] Timeout: Pod did not become ready in time ({elapsed_sec}s). Saving failure log and terminating stuck pod...")
+                saved_log_path = self._save_boot_failure_log(self.active_pod_id, timeout_reason, last_raw_logs, last_clean_lines)
+                stuck_pod_id = self.active_pod_id
+                if stuck_pod_id:
+                    await loop.run_in_executor(None, self.terminate_runpod_pod, stuck_pod_id)
+                    self.active_pod_id = None
+                log_notice = f" Container logs opgeslagen in {saved_log_path}." if saved_log_path else ""
+                await self.broadcast_boot_telemetry(
+                    None,
+                    f"Time-out: Pod niet tijdig gereed ({elapsed_sec}s). Pod beëindigd om kosten te voorkomen.",
+                    "TIMEOUT",
+                    [f"Time-out bereikt na {elapsed_sec}s. Vastgelopen pod ({stuck_pod_id or 'onbekend'}) beëindigd.{log_notice}"]
+                )
+                return None
+            else:
+                print(f"[RunPod] Boot polling interrupted by session pause or intentional shutdown.")
+                await self.broadcast_boot_telemetry(
+                    self.active_pod_id,
+                    f"Onderbroken: Sessie gepauzeerd ({elapsed_sec}s)",
+                    "TIMEOUT",
+                    [f"Initialisatie onderbroken na {elapsed_sec}s."]
+                )
+                return None
 
         return wss_url
 

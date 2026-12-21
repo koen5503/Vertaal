@@ -269,6 +269,15 @@ class TestAntiHallucination(unittest.TestCase):
         expected = "En daarom vieren wij feest."
         self.assertEqual(filter_anti_hallucination(curr, last_transcript=prev), expected)
 
+    def test_rhetorical_parallelism_in_sermon_preserved(self):
+        """Mid-sentence rhetorical parallelism preceded by new content must NOT be truncated."""
+        prev = "Maar het is ook een bevrijdende opmerking. Omdat je jezelf niet meer zo in de weg ziet."
+        curr = "En omdat je God niet meer zo in de weg zit, maar er gebeurt van alles. Het gaat erover dienen dus dat de wereld niet meer alleen"
+        self.assertEqual(filter_anti_hallucination(curr, last_transcript=prev), curr)
+
+        curr_short = "En omdat je God niet meer zo in de weg zit"
+        self.assertEqual(filter_anti_hallucination(curr_short, last_transcript=prev), curr_short)
+
 
 if __name__ == "__main__":
     unittest.main()

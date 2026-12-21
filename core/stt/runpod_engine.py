@@ -1380,7 +1380,7 @@ class RunPodSTTEngine(BaseSTTEngine):
         last_raw_logs = ""
         last_clean_lines = []
         is_server_listening = False
-        for i in range(96):
+        for i in range(180):
             if self.intentional_shutdown or bool(getattr(self.engine, "is_paused", False) is True):
                 break
             await asyncio.sleep(5)

@@ -315,7 +315,7 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
 
             health_ready = False
             poll_start = time.time()
-            poll_timeout = 540.0
+            poll_timeout = float(os.getenv("E2E_BOOT_TIMEOUT_SEC", "900"))
             last_log_poll = 0.0
             last_logged_stage = ""
             last_clean_lines: List[str] = []
@@ -551,7 +551,7 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
 
             health_ready = False
             poll_start = time.time()
-            poll_timeout = 540.0
+            poll_timeout = float(os.getenv("E2E_BOOT_TIMEOUT_SEC", "900"))
             last_log_poll = 0.0
             last_logged_stage = ""
             last_clean_lines: List[str] = []

@@ -233,6 +233,7 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
         clean_lines: List[str] = []
         try:
             derived_status, desired_status, raw_logs = self.engine.fetch_pod_logs(pod_id, self.api_key)
+            self._last_desired_status = desired_status
             stage, clean_lines = condense_runpod_logs(raw_logs)
             if stage != last_logged_stage:
                 elapsed = int(time.time() - poll_start) if poll_start > 0 else 0
@@ -317,6 +318,9 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
             poll_timeout = 540.0
             last_log_poll = 0.0
             last_logged_stage = ""
+            last_clean_lines: List[str] = []
+            missing_pod_polls = 0
+            self._last_desired_status = "RUNNING"
 
             while time.time() - poll_start < poll_timeout:
                 now = time.time()
@@ -328,6 +332,20 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
                         poll_start=poll_start,
                     )
                     last_logged_stage = stage
+                    if clean_lines:
+                        last_clean_lines = clean_lines
+
+                    if now - poll_start >= 30.0:
+                        if getattr(self, "_last_desired_status", None) is None:
+                            missing_pod_polls += 1
+                            if missing_pod_polls >= 2:
+                                self.fail(
+                                    f"Pod {pod_id} disappeared or self-terminated during boot after "
+                                    f"{int(now - poll_start)}s! Last stage: '{last_logged_stage}'. "
+                                    f"Last log lines: {last_clean_lines[-5:]}"
+                                )
+                        else:
+                            missing_pod_polls = 0
 
                 try:
                     req = urllib.request.Request(
@@ -442,9 +460,16 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
             # 6. Guaranteed Autonomous Teardown
             print(f"\n[RunPod E2E Teardown] Terminating pod {pod_id} to ensure zero orphaned costs...")
             terminated = self.engine.terminate_runpod_pod(pod_id)
-            self.assertTrue(terminated, f"Failed to terminate pod {pod_id}")
             self.__class__.pod_id_to_cleanup = None
-            print(f"[RunPod E2E Teardown] Pod {pod_id} confirmed terminated successfully.\n")
+            if not terminated:
+                remaining_pods = self.engine._fetch_pods_list(self.api_key)
+                still_exists = any(p.get("id") == pod_id for p in remaining_pods)
+                if still_exists:
+                    self.assertTrue(terminated, f"Failed to terminate pod {pod_id}")
+                else:
+                    print(f"[RunPod E2E Teardown] Pod {pod_id} was already terminated / no longer present in account.\n")
+            else:
+                print(f"[RunPod E2E Teardown] Pod {pod_id} confirmed terminated successfully.\n")
 
     @unittest.skipUnless(
         os.getenv("RUN_15M_SILENCE_TEST"),
@@ -529,6 +554,9 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
             poll_timeout = 540.0
             last_log_poll = 0.0
             last_logged_stage = ""
+            last_clean_lines: List[str] = []
+            missing_pod_polls = 0
+            self._last_desired_status = "RUNNING"
 
             while time.time() - poll_start < poll_timeout:
                 now = time.time()
@@ -540,6 +568,20 @@ class TestLiveCloudE2EAudioPipeline(unittest.TestCase):
                         poll_start=poll_start,
                     )
                     last_logged_stage = stage
+                    if clean_lines:
+                        last_clean_lines = clean_lines
+
+                    if now - poll_start >= 30.0:
+                        if getattr(self, "_last_desired_status", None) is None:
+                            missing_pod_polls += 1
+                            if missing_pod_polls >= 2:
+                                self.fail(
+                                    f"Pod {pod_id} disappeared or self-terminated during boot after "
+                                    f"{int(now - poll_start)}s! Last stage: '{last_logged_stage}'. "
+                                    f"Last log lines: {last_clean_lines[-5:]}"
+                                )
+                        else:
+                            missing_pod_polls = 0
 
                 try:
                     req = urllib.request.Request(

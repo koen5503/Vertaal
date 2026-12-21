@@ -435,7 +435,7 @@ class TestDeploymentContract(unittest.TestCase):
         with open(self.req_pod_path, "rb") as f:
             req_bytes = f.read()
         expected_sha8 = hashlib.sha256(req_bytes + b"\nOLLAMA_VERSION=" + ollama_ver.encode()).hexdigest()[:8]
-        expected_bundle_ver = f"2026.11.1+{expected_sha8}"
+        expected_bundle_ver = f"2026.11.2+{expected_sha8}"
 
         self.assertIn(f'BUNDLE_VERSION="{expected_bundle_ver}"', self.boot_src)
         self.assertIn(f'BUNDLE_VERSION="{expected_bundle_ver}"', self.setup_src)
@@ -556,13 +556,15 @@ class TestDeploymentContract(unittest.TestCase):
         self.assertNotIn("https://ollama.com/install.sh | sh", self.setup_src)
         self.assertIn("rm -rf /workspace/.setup.lock 2>/dev/null || true", self.boot_src)
 
-        # 3b. gemma3:12b manifest check & pull in setup_once.sh
+        # 3b. gemma3:12b manifest check & pull in setup_once.sh + disk cleanup + version-scoped circuit breaker reset
         self.assertIn(
             '[ -f "/workspace/models/ollama/manifests/registry.ollama.ai/library/gemma3/12b" ]',
             self.setup_src,
             "setup_once.sh must check specifically for the gemma3/12b manifest",
         )
         self.assertIn("ollama pull gemma3:12b", self.setup_src)
+        self.assertIn("rm -rf /root/.ollama/models", self.setup_src)
+        self.assertIn(".setup_failures_version", self.boot_src)
 
         # 4. requirements-pod.txt sync
         self.assertIn('sync_repo_file "requirements-pod.txt" "/workspace/app/requirements-pod.txt"', self.boot_src)

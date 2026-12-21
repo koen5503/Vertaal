@@ -14,7 +14,7 @@
 set -euo pipefail
 
 OLLAMA_VERSION="0.40.25"
-BUNDLE_VERSION="2026.11.1+7eeecc2e"
+BUNDLE_VERSION="2026.11.2+7eeecc2e"
 REPO_BRANCH="${RUNPOD_REPO_BRANCH:-feature/local-mac-ai-pipeline}"
 REPO_RAW="${RUNPOD_REPO_RAW:-https://raw.githubusercontent.com/koen5503/Vertaal/${REPO_BRANCH}}"
 FALLBACK_REPO_RAW="https://raw.githubusercontent.com/koen5503/Vertaal/main"
@@ -107,6 +107,7 @@ if command -v zstd >/dev/null 2>&1; then
     cp -f "$(command -v zstd)" /workspace/bin/zstd
 fi
 
+df -h / /tmp /workspace || true
 echo "=== [2/8] Installing Ollama ==="
 if [ -s "/workspace/ollama_bundle.tar.zst" ]; then
     echo "Restoring Ollama engine from cached /workspace/ollama_bundle.tar.zst..."
@@ -136,6 +137,7 @@ fi
 
 if [ -z "$INSTALLED_OLLAMA_VER" ] || [[ "$INSTALLED_OLLAMA_VER" != *"$OLLAMA_VERSION"* ]]; then
     echo "[Setup] Warning: Ollama version mismatch or missing ('${INSTALLED_OLLAMA_VER}' vs required '${OLLAMA_VERSION}'). Reinstalling pinned version..."
+    rm -rf /usr/local/lib/ollama /usr/local/bin/ollama
     curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION="$OLLAMA_VERSION" sh
     echo "Updating cached Ollama engine to /workspace/ollama_bundle.tar.zst via /tmp..."
     tar -I "zstd -1 -T0" -cf /tmp/ollama_bundle.tar.zst -C /usr/local bin/ollama lib/ollama 2>/dev/null || true
@@ -188,6 +190,7 @@ for root, dirs, files in os.walk('/tmp/whisper_model'):
     rm -rf /tmp/whisper_model
 fi
 
+df -h / /tmp /workspace || true
 if [ -f "/workspace/models/ollama/manifests/registry.ollama.ai/library/gemma3/12b" ] && [ -d "/workspace/models/ollama/blobs" ] && [ -n "$(ls -A /workspace/models/ollama/blobs 2>/dev/null)" ]; then
     echo "=== [6/8] Ollama gemma3:12b already present on /workspace (skipping pull) ==="
 else
@@ -213,6 +216,7 @@ for root, dirs, files in os.walk('/root/.ollama/models'):
         if os.path.exists(d) and os.path.getsize(d) == os.path.getsize(s): continue
         with open(s, 'rb') as fin, open(d, 'wb') as fout: shutil.copyfileobj(fin, fout, length=16*1024*1024)
 "
+    rm -rf /root/.ollama/models
 fi
 
 echo "=== [7/8] Archiving /root/venv into /workspace/venv_bundle.tar.zst (via /tmp) ==="

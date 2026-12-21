@@ -14,7 +14,7 @@ set -euo pipefail
 
 # Self-update boot.sh at the very top to always match repository
 OLLAMA_VERSION="0.40.25"
-BUNDLE_VERSION="2026.11.1+7eeecc2e"
+BUNDLE_VERSION="2026.11.2+7eeecc2e"
 REPO_BRANCH="${RUNPOD_REPO_BRANCH:-feature/local-mac-ai-pipeline}"
 REPO_RAW="${RUNPOD_REPO_RAW:-https://raw.githubusercontent.com/koen5503/Vertaal/${REPO_BRANCH}}"
 FALLBACK_REPO_RAW="https://raw.githubusercontent.com/koen5503/Vertaal/main"
@@ -103,6 +103,13 @@ done
 
 # Circuit Breaker: prevent runaway cloud billing on consecutive setup failures
 run_setup_once() {
+    local stored_fail_ver
+    stored_fail_ver=$(cat /workspace/.setup_failures_version 2>/dev/null || echo "")
+    if [ -f /workspace/.setup_failures ] && [ "$stored_fail_ver" != "$BUNDLE_VERSION" ]; then
+        echo "[Boot] New BUNDLE_VERSION (${BUNDLE_VERSION}) detected — resetting previous setup failure counter."
+        rm -rf /workspace/.setup_failures /workspace/.setup_failures_version /workspace/setup_fatal.log /workspace/.setup.lock 2>/dev/null || true
+    fi
+
     local fail_count
     fail_count=$(cat /workspace/.setup_failures 2>/dev/null || echo "0")
     if ! [[ "$fail_count" =~ ^[0-9]+$ ]]; then
@@ -131,10 +138,11 @@ EOF
     fi
 
     if bash /workspace/setup_once.sh; then
-        rm -f /workspace/.setup_failures
+        rm -f /workspace/.setup_failures /workspace/.setup_failures_version
     else
         fail_count=$(( fail_count + 1 ))
         echo "$fail_count" > /workspace/.setup_failures
+        echo "$BUNDLE_VERSION" > /workspace/.setup_failures_version
         rm -rf /workspace/.setup.lock 2>/dev/null || true
         echo "ERROR: setup_once.sh failed (failure count: $fail_count)." >&2
         exit 1
@@ -378,7 +386,7 @@ if [ ! -s "/workspace/venv_bundle.tar.zst" ] || [ ! -s "/workspace/ollama_bundle
 fi
 
 # Clear any setup failure counter so running server starts with a clean slate
-rm -f /workspace/.setup_failures
+rm -f /workspace/.setup_failures /workspace/.setup_failures_version
 
 now=$(date +%s)
 echo "[Boot] Phase [8/8] completed in $(( now - LAST_PHASE_TIME ))s (Total: $(( now - BOOT_START_TIME ))s)"

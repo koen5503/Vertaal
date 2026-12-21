@@ -502,9 +502,8 @@
             // 1. Audio Volume (VU Meter)
             if (data.type === 'volume' && typeof data.rms === 'number') {
                 const rms = data.rms;
-                document.getElementById('rms-value').innerText = rms.toFixed(4);
-                // Scale RMS logarithmically/percentually for responsive visual bar
-                const pct = Math.min(100, Math.max(0, Math.round(rms * 400)));
+                document.getElementById('rms-value').innerText = rms >= 1 ? Math.round(rms) : rms.toFixed(2);
+                const pct = Math.min(100, Math.max(0, Math.round((rms / 2000) * 100)));
                 document.getElementById('vu-fill').style.width = `${pct}%`;
             }
 
@@ -591,6 +590,13 @@
                 if (data.gpu_name) {
                     const gpuEl = document.getElementById('telemetry-gpu-name');
                     if (gpuEl) gpuEl.innerText = data.gpu_name;
+                }
+
+                if (data.session_window_minutes !== undefined && data.session_window_minutes !== null) {
+                    const winMin = Number(data.session_window_minutes);
+                    if (!Number.isNaN(winMin) && winMin > 0) {
+                        initialWindowSeconds = Math.max(60, winMin * 60);
+                    }
                 }
 
                 if (data.remaining_sec !== undefined) {

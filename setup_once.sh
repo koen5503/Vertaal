@@ -13,8 +13,8 @@
 
 set -euo pipefail
 
-OLLAMA_VERSION="0.5.7"
-BUNDLE_VERSION="2026.11.1+bc79cf0b"
+OLLAMA_VERSION="0.6.5"
+BUNDLE_VERSION="2026.11.1+defe4893"
 REPO_BRANCH="${RUNPOD_REPO_BRANCH:-feature/local-mac-ai-pipeline}"
 REPO_RAW="${RUNPOD_REPO_RAW:-https://raw.githubusercontent.com/koen5503/Vertaal/${REPO_BRANCH}}"
 FALLBACK_REPO_RAW="https://raw.githubusercontent.com/koen5503/Vertaal/main"
@@ -188,17 +188,17 @@ for root, dirs, files in os.walk('/tmp/whisper_model'):
     rm -rf /tmp/whisper_model
 fi
 
-if [ -d "/workspace/models/ollama/blobs" ] && [ -n "$(ls -A /workspace/models/ollama/blobs 2>/dev/null)" ] && [ -d "/workspace/models/ollama/manifests" ]; then
-    echo "=== [6/8] Ollama aya-expanse:8b already present on /workspace (skipping pull) ==="
+if [ -f "/workspace/models/ollama/manifests/registry.ollama.ai/library/gemma3/12b" ] && [ -d "/workspace/models/ollama/blobs" ] && [ -n "$(ls -A /workspace/models/ollama/blobs 2>/dev/null)" ]; then
+    echo "=== [6/8] Ollama gemma3:12b already present on /workspace (skipping pull) ==="
 else
-    echo "=== [6/8] Pulling Ollama aya-expanse:8b on local NVMe SSD and copying to /workspace ==="
+    echo "=== [6/8] Pulling Ollama gemma3:12b on local NVMe SSD and copying to /workspace ==="
     mkdir -p /root/.ollama/models /workspace/models/ollama
     pkill -9 -f "ollama" 2>/dev/null || true
     export OLLAMA_KEEP_ALIVE=-1
     ollama serve &
     OLLAMA_PID=$!
     sleep 4
-    ollama pull aya-expanse:8b
+    ollama pull gemma3:12b
     kill -9 "$OLLAMA_PID" 2>/dev/null || pkill -9 -f "ollama" || true
     wait "$OLLAMA_PID" 2>/dev/null || true
     python3 -c "

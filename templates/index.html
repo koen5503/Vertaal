@@ -261,7 +261,8 @@
     </main>
 
     <script>
-        const wsUrl = `ws://${window.location.host}/ws`;
+        const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+        const MAX_SEGMENTS = 200;
         let socket;
         const statusDiv = document.getElementById('status');
 
@@ -474,7 +475,7 @@
                 );
 
                 // Sync device selection if provided by server
-                if (data.device_index) {
+                if (data.device_index !== undefined && data.device_index !== null) {
                     const audioSelect = document.getElementById('audio-device');
                     // We might need to add the option if it's not in the hardcoded list yet
                     let found = false;
@@ -500,10 +501,10 @@
             }
             if (data.action === 'auto_paused') {
                 const pauseBtn = document.getElementById('pause-btn');
-                window.isPaused = true;
+                isPaused = true;
                 pauseBtn.innerText = "Resume";
                 pauseBtn.style.background = "#dc3545";
-                alert("The demo has been automatically paused after 30 minutes to manage cloud costs.\n\nClick 'Resume' if you wish to continue.");
+                alert("The session has been automatically paused due to inactivity to manage cloud costs.\n\nClick 'Resume' if you wish to continue.");
                 // We don't sendConfig back since the server already knows it's paused
             } else if (data.action === 'device_list') {
                 const audioSelect = document.getElementById('audio-device');
@@ -558,8 +559,18 @@
                 segEl = document.createElement('div');
                 segEl.className = `segment ${status}`;
                 segEl.id = `${colKey}-${segId}`;
+                segEl.dataset.segId = segId;
                 listEl.appendChild(segEl);
                 segments[colKey][segId] = segEl;
+
+                // Enforce rolling DOM cap to prevent unbounded memory growth
+                while (listEl.children.length > MAX_SEGMENTS) {
+                    const oldestEl = listEl.firstElementChild;
+                    if (!oldestEl) break;
+                    const oldestId = oldestEl.dataset.segId;
+                    if (oldestId) delete segments[colKey][oldestId];
+                    listEl.removeChild(oldestEl);
+                }
 
                 // Auto-scroll to bottom
                 requestAnimationFrame(() => {

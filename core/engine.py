@@ -85,6 +85,7 @@ class TranscriptionEngine:
 
         # Translation tasks tracking (for cancellation of superseded in-flight translations)
         self.active_translation_tasks: Dict[str, asyncio.Task] = {}
+        self.active_translation_meta: Dict[str, tuple] = {}
         self.last_boot_telemetry: Optional[dict] = None
 
         # Watchdog & session lifecycle tracking
@@ -220,6 +221,13 @@ class TranscriptionEngine:
         if "enable_trans_4" in config:
             self.enable_trans_4 = config["enable_trans_4"]
 
+        remote_config_keys = (
+            "source_lang", "target_lang_1", "target_lang_2",
+            "target_lang_3", "target_lang_4", "enable_trans_3", "enable_trans_4"
+        )
+        if any(k in config for k in remote_config_keys) and hasattr(self.stt_engine, "config_dirty"):
+            self.stt_engine.config_dirty = True
+
         if "device_index" in config:
             idx = config["device_index"]
 
@@ -275,14 +283,24 @@ class TranscriptionEngine:
         if not text:
             return
 
-        # Cancel any prior in-flight translation task for this column
+        # Cancel prior in-flight translation task only if it was interim OR same segment being finalized
         prev_task = self.active_translation_tasks.get(col_key)
+        prev_meta = self.active_translation_meta.get(col_key)
         if prev_task and not prev_task.done():
-            prev_task.cancel()
+            should_cancel = False
+            if prev_meta is not None:
+                prev_seg_id, prev_is_interim = prev_meta
+                if prev_is_interim or (prev_seg_id == seg_id and not is_interim):
+                    should_cancel = True
+            else:
+                should_cancel = True
+            if should_cancel:
+                prev_task.cancel()
 
         curr_task = asyncio.current_task()
         if curr_task:
             self.active_translation_tasks[col_key] = curr_task
+            self.active_translation_meta[col_key] = (seg_id, is_interim)
 
         try:
             translated = await self.translate_text_async(text, target_lang, source_lang=source_override)
@@ -312,6 +330,7 @@ class TranscriptionEngine:
         finally:
             if curr_task and self.active_translation_tasks.get(col_key) is curr_task:
                 self.active_translation_tasks.pop(col_key, None)
+                self.active_translation_meta.pop(col_key, None)
 
     # --- Run Loop ---
 
@@ -373,7 +392,7 @@ class TranscriptionEngine:
             "target_lang_4": self.target_lang_4,
             "device_index": getattr(self.audio_stream, "current_device_index", None),
             "remaining_sec": remaining_sec,
-            "session_window_minutes": getattr(self, "session_window_minutes", 15),
+            "session_window_minutes": getattr(self, "initial_session_window_minutes", 15),
             "session_expiry_time": getattr(self, "session_expiry_time", 0),
             "session_start_time": getattr(self, "session_start_time", 0),
             "is_paused": self.is_paused,

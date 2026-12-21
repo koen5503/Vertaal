@@ -25,7 +25,14 @@ from core.stt.local_engine import (
     BROADCAST_CREDIT_PATTERN,
     filter_anti_hallucination,
 )
-from core.translation import clean_translation_meta, LANG_NAMES
+from core.translation import (
+    build_translation_system_prompt,
+    build_translation_user_message,
+    clean_translation_meta,
+    compute_num_predict,
+    is_expansion_anomaly,
+    LANG_NAMES,
+)
 
 app = FastAPI()
 
@@ -45,7 +52,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 # Configurable settings via env
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small") # small, medium, large-v3, or path
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "aya-expanse:8b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:12b")
 OLLAMA_MODELS = os.getenv("OLLAMA_MODELS", "/root/.ollama/models" if os.path.isdir("/root/.ollama/models") else "/workspace/models/ollama")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 
@@ -132,7 +139,7 @@ def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_ret
                     "model": model_name,
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
-                    "options": {"temperature": 0},
+                    "options": {"temperature": 0, "num_ctx": 2048},
                     "keep_alive": -1,
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
@@ -256,7 +263,7 @@ def auto_shutdown():
 
 threading.Thread(target=auto_shutdown, daemon=True).start()
 
-async def translate_text(text: str, target_lang: str, source_lang: str):
+async def translate_text(text: str, target_lang: str, source_lang: str, prev_context: str = ""):
     if not text or "***" in text:
         return text
     if not target_lang:
@@ -270,33 +277,50 @@ async def translate_text(text: str, target_lang: str, source_lang: str):
     source_lang_name = LANG_NAMES.get(source_code, source_code)
     target_lang_name = LANG_NAMES.get(target_code, target_lang)
 
-    system_prompt = (
-        f"You are an automated real-time speech subtitle translation engine for church services.\n"
-        f"Translate from {source_lang_name} to {target_lang_name}.\n\n"
-        "CORE DIRECTIVES:\n"
-        "1. You are a silent translation machine, not an assistant. You have no personality and never converse.\n"
-        f"2. Output ONLY the raw translated text in {target_lang_name}. Absolutely zero explanations, notes, intros, or conversation.\n"
-        "3. The input is live spoken audio transcribed in real-time. It frequently contains sentence fragments, pauses, and dangling words (e.g. 'over.', 'en.', 'maar.').\n"
-        f"4. When input ends on an incomplete thought or trailing word, translate those exact words directly into {target_lang_name} and stop immediately.\n"
-        "5. Never explain words, never comment on missing context or grammar, and never ask for more context in any language.\n"
-        "6. Translate accurately and without omissions. Never omit proper names, biblical figures (e.g. David, Jesus, Moses, Paul), locations, numbers, or clauses.\n"
-        "7. Do not summarize, condense, or simplify the text.\n"
-    )
-    
+    system_prompt = build_translation_system_prompt(source_lang_name, target_lang_name)
+    user_message = build_translation_user_message(text, prev_context=prev_context)
+    num_predict = compute_num_predict(text, target_code)
+
     t_trans_start = time.time()
     try:
         response = await client.chat(
             model=OLLAMA_MODEL,
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": text},
+                {"role": "user", "content": user_message},
             ],
-            options={'temperature': 0},
-            keep_alive=-1
+            options={"temperature": 0, "num_ctx": 2048, "num_predict": num_predict},
+            keep_alive=-1,
         )
         t = response['message']['content'].strip()
-        trans_elapsed = time.time() - t_trans_start
         cleaned = clean_translation_meta(t)
+
+        if is_expansion_anomaly(text, cleaned, target_code):
+            logging.warning(
+                f"[Ollama] Expansion anomaly detected ({source_code}->{target_code}): "
+                f"src_len={len(text)}, trans_len={len(cleaned)}. Retrying strictly without context."
+            )
+            retry_num_predict = max(32, int(max(1, len(text.split())) * 2.2) + 12)
+            retry_system_prompt = (
+                system_prompt
+                + "\nCRITICAL: Previous attempt expanded beyond source text. "
+                "Translate ONLY the literal words in <text>. Do NOT quote or add Bible verses."
+            )
+            retry_user_message = build_translation_user_message(text, prev_context="")
+            retry_resp = await client.chat(
+                model=OLLAMA_MODEL,
+                messages=[
+                    {"role": "system", "content": retry_system_prompt},
+                    {"role": "user", "content": retry_user_message},
+                ],
+                options={"temperature": 0, "num_ctx": 2048, "num_predict": retry_num_predict},
+                keep_alive=-1,
+            )
+            retry_cleaned = clean_translation_meta(retry_resp['message']['content'].strip())
+            if retry_cleaned:
+                cleaned = retry_cleaned
+
+        trans_elapsed = time.time() - t_trans_start
         logging.info(f"[Ollama] Translated ({source_code}->{target_code}) in {trans_elapsed:.3f}s: '{cleaned}'")
         return cleaned
     except Exception as e:
@@ -321,6 +345,11 @@ async def websocket_endpoint(websocket: WebSocket):
     chain_busy: Dict[str, bool] = {"trans1": False, "trans2": False}
     chain_task_gen: Dict[str, int] = {"trans1": 0, "trans2": 0}
     latest_final_seg: Dict[str, str] = {}
+    ws_send_lock = asyncio.Lock()
+
+    async def safe_send_json(payload: dict):
+        async with ws_send_lock:
+            await websocket.send_json(payload)
     
     # Default configs
     config = {
@@ -330,7 +359,9 @@ async def websocket_endpoint(websocket: WebSocket):
         "target_lang_3": "nl",
         "target_lang_4": "nl",
         "enable_trans_3": True,
-        "enable_trans_4": True
+        "enable_trans_4": True,
+        "glossary_text": "",
+        "glossary_phrases": [],
     }
     
     try:
@@ -357,7 +388,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     elif data.get("action") == "probe":
                         probe_id = data.get("id", f"probe_{int(time.time()*1000)}")
                         reset_session_timer("Heartbeat probe")
-                        await websocket.send_json({
+                        await safe_send_json({
                             "id": probe_id,
                             "type": "probe_response",
                             "status": "ok"
@@ -368,24 +399,25 @@ async def websocket_endpoint(websocket: WebSocket):
             elif "bytes" in message:
                 try:
                     audio_bytes = message["bytes"]
-                    if len(audio_bytes) > 0:
-                        global last_activity_time, last_logged_activity
-                        last_activity_time = time.time()
-                        if time.time() - last_logged_activity > 60:
-                            last_logged_activity = time.time()
-                            logging.info(f"SHUTDOWN TIMER: Active audio streaming. Auto-shutdown postponed by {MAX_RUN_TIME/60:.1f} minutes.")
-                            
-                        if current_sample_width == 2:
-                            audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-                        else:
-                            try:
-                                parsed = np.frombuffer(audio_bytes, dtype=np.float32)
-                                if np.all(np.isfinite(parsed)) and np.max(np.abs(parsed)) <= 5.0:
-                                    audio_np = parsed
-                                else:
-                                    audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-                            except Exception:
+                    if not audio_bytes:
+                        continue
+                    global last_activity_time, last_logged_activity
+                    last_activity_time = time.time()
+                    if time.time() - last_logged_activity > 60:
+                        last_logged_activity = time.time()
+                        logging.info(f"SHUTDOWN TIMER: Active audio streaming. Auto-shutdown postponed by {MAX_RUN_TIME/60:.1f} minutes.")
+                        
+                    if current_sample_width == 2:
+                        audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                    else:
+                        try:
+                            parsed = np.frombuffer(audio_bytes, dtype=np.float32)
+                            if np.all(np.isfinite(parsed)) and np.max(np.abs(parsed)) <= 5.0:
+                                audio_np = parsed
+                            else:
                                 audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                        except Exception:
+                            audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
                     
                     seg_id = current_seg_id or f"seg_{int(time.time()*1000)}"
                     status = current_status or "final"
@@ -400,8 +432,14 @@ async def websocket_endpoint(websocket: WebSocket):
                         "condition_on_previous_text": False,
                     }
                     
+                    prompt_parts = []
+                    glossary_text = (config.get("glossary_text") or "").strip()
+                    if glossary_text:
+                        prompt_parts.append(glossary_text)
                     if last_transcript:
-                        transcribe_args["initial_prompt"] = last_transcript
+                        prompt_parts.append(last_transcript)
+                    if prompt_parts:
+                        transcribe_args["initial_prompt"] = " ".join(prompt_parts).strip()
                         
                     t_stt_start = time.time()
                     loop = asyncio.get_running_loop()
@@ -419,6 +457,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         filtered = filter_anti_hallucination(
                             text,
                             last_transcript=last_transcript,
+                            glossary_phrases=config.get("glossary_phrases") or None,
                             is_same_segment=is_same_segment,
                         )
                         text = filtered or ""
@@ -426,6 +465,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     if not text:
                         continue
                         
+                    prev_ctx = last_transcript
                     last_processed_seg_id = seg_id
                     if status == "final":
                         last_transcript = text[-1200:]
@@ -433,7 +473,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         current_status = "final"
                     
                     # Dispatch to websocket
-                    await websocket.send_json({
+                    await safe_send_json({
                         "id": seg_id,
                         "status": status,
                         "is_delta": False,
@@ -441,7 +481,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     })
                     
                     # Dispatch parallel translation chains with is_busy skip logic and guaranteed final completion
-                    async def process_translation_chain(col_key_1, lang_1, col_key_2, lang_2, segment_id, segment_status, current_text, prev_task, my_gen):
+                    async def process_translation_chain(col_key_1, lang_1, col_key_2, lang_2, segment_id, segment_status, current_text, prev_task, my_gen, prev_context_str=""):
                         chain_active_count[col_key_1] += 1
                         chain_busy[col_key_1] = True
                         try:
@@ -452,7 +492,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                     pass
 
                             # First translation (e.g. NL -> EN / RU)
-                            text_1 = await translate_text(current_text, lang_1, config["source_lang"])
+                            text_1 = await translate_text(current_text, lang_1, config["source_lang"], prev_context=prev_context_str)
                             col_idx_1 = "col2_text" if col_key_1 == "trans1" else "col3_text"
 
                             is_superseded = (
@@ -466,7 +506,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                 logging.info(f"[{col_key_1}] Suppressed stale interim translation for segment {segment_id} (superseded by final/newer)")
                                 return
 
-                            await websocket.send_json({
+                            await safe_send_json({
                                 "id": segment_id,
                                 "status": segment_status,
                                 "is_delta": False,
@@ -475,21 +515,10 @@ async def websocket_endpoint(websocket: WebSocket):
 
                             # Second translation (Back-translation: e.g. EN / RU -> NL) - ONLY on final chunks
                             if col_key_2 and lang_2 and segment_status == "final":
-                                text_2 = await translate_text(text_1, lang_2, lang_1)
+                                text_2 = await translate_text(text_1, lang_2, lang_1, prev_context="")
                                 col_idx_2 = "col4_text" if col_key_2 == "trans3" else "col5_text"
 
-                                is_superseded_back = (
-                                    segment_status == "interim"
-                                    and (
-                                        latest_final_seg.get(col_key_1) == segment_id
-                                        or my_gen < chain_task_gen.get(col_key_1, 0)
-                                    )
-                                )
-                                if is_superseded_back:
-                                    logging.info(f"[{col_key_1}] Suppressed stale interim translation for segment {segment_id} (superseded by final/newer)")
-                                    return
-
-                                await websocket.send_json({
+                                await safe_send_json({
                                     "id": segment_id,
                                     "status": segment_status,
                                     "is_delta": False,
@@ -512,7 +541,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                 latest_final_seg["trans1"] = seg_id
                                 prev1 = active_chain_tasks.get("trans1")
                                 active_chain_tasks["trans1"] = asyncio.create_task(
-                                    process_translation_chain("trans1", config.get("target_lang_1"), c3_key, c3_lang, seg_id, status, text, prev1, my_gen1)
+                                    process_translation_chain("trans1", config.get("target_lang_1"), c3_key, c3_lang, seg_id, status, text, prev1, my_gen1, prev_ctx)
                                 )
                             # else: skip interim chunk while trans1 is busy to prevent socket aborts
                         else:
@@ -523,7 +552,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             chain_busy["trans1"] = True
                             prev1 = active_chain_tasks.get("trans1")
                             active_chain_tasks["trans1"] = asyncio.create_task(
-                                process_translation_chain("trans1", config.get("target_lang_1"), c3_key, c3_lang, seg_id, status, text, prev1, my_gen1)
+                                process_translation_chain("trans1", config.get("target_lang_1"), c3_key, c3_lang, seg_id, status, text, prev1, my_gen1, prev_ctx)
                             )
 
                     # Chain 2: trans2 -> trans4 (Back-translation 2)
@@ -537,7 +566,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                 latest_final_seg["trans2"] = seg_id
                                 prev2 = active_chain_tasks.get("trans2")
                                 active_chain_tasks["trans2"] = asyncio.create_task(
-                                    process_translation_chain("trans2", config.get("target_lang_2"), c4_key, c4_lang, seg_id, status, text, prev2, my_gen2)
+                                    process_translation_chain("trans2", config.get("target_lang_2"), c4_key, c4_lang, seg_id, status, text, prev2, my_gen2, prev_ctx)
                                 )
                             # else: skip interim chunk while trans2 is busy to prevent socket aborts
                         else:
@@ -548,7 +577,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             chain_busy["trans2"] = True
                             prev2 = active_chain_tasks.get("trans2")
                             active_chain_tasks["trans2"] = asyncio.create_task(
-                                process_translation_chain("trans2", config.get("target_lang_2"), c4_key, c4_lang, seg_id, status, text, prev2, my_gen2)
+                                process_translation_chain("trans2", config.get("target_lang_2"), c4_key, c4_lang, seg_id, status, text, prev2, my_gen2, prev_ctx)
                             )
                 except Exception as e:
                     logging.error(f"Error processing audio chunk: {e}", exc_info=True)

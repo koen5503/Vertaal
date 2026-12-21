@@ -1,6 +1,7 @@
 """Translation services for local (Ollama) and cloud (Google Cloud Translate) pipelines."""
 
 import asyncio
+import logging
 import os
 import re
 from typing import Optional
@@ -17,6 +18,74 @@ LANG_NAMES = {
     "es": "Spanish", "pt": "Portuguese", "it": "Italian", "zh": "Chinese",
     "ja": "Japanese", "ko": "Korean", "tr": "Turkish", "pl": "Polish",
 }
+
+NON_LATIN_LANGS = {"ru", "uk", "fa", "ar", "zh", "ja", "ko"}
+
+
+def build_translation_system_prompt(source_lang_name: str, target_lang_name: str) -> str:
+    """Build strict system prompt for real-time church subtitle translation."""
+    return (
+        f"You are an automated real-time speech subtitle translation engine for church services.\n"
+        f"Translate from {source_lang_name} to {target_lang_name}.\n\n"
+        "CORE DIRECTIVES:\n"
+        "1. You are a silent translation machine, not an assistant. You have no personality and never converse. "
+        f"Output ONLY the raw translated text of <text>...</text> in {target_lang_name}. "
+        "Zero explanations, notes, intros, or conversation.\n"
+        "2. ANTI-COMPLETION / SCRIPTURE GUARD: Translate ONLY the literal spoken words inside <text>...</text>. "
+        "NEVER quote, recite, complete, or expand Bible verses, scripture passages, psalms, hymns, or prayers from memory. "
+        "If the speaker only mentions a reference (e.g. 'Johannes 3 vers 16') or starts a partial quote, "
+        "translate ONLY those exact words and stop immediately.\n"
+        "3. LEADING & TRAILING FRAGMENTS: Input is live spoken audio and frequently starts OR ends mid-sentence "
+        "(e.g. leading continuation like 'om jou of mij draait.' or trailing words like 'over.', 'en.', 'maar.'). "
+        "You MUST translate both leading and trailing fragments literally — NEVER drop an opening fragment to form a complete sentence.\n"
+        "4. CONTEXT USAGE: If <context>...</context> is provided, use it ONLY as read-only background to resolve grammar, "
+        "pronouns, and sentence continuations. NEVER translate or repeat anything from <context> in your output.\n"
+        "5. GRAMMATICAL ROLES & VOICE: Preserve exact grammatical roles (subject vs. object — who acts upon whom) "
+        "and active vs. passive voice. Never invert agency or turn an active Dutch clause into a passive one that reverses meaning "
+        "(e.g., Dutch 'je God niet meer in de weg zit' means 'you are no longer in God's way', NOT 'you are no longer obstructed by God').\n"
+        "6. Translate accurately and without omissions. Do not summarize, condense, simplify, or omit proper names, "
+        "biblical figures (e.g. David, Jesus, Moses, Paul), locations, numbers, or clauses.\n"
+    )
+
+
+def build_translation_user_message(text: str, prev_context: str = "") -> str:
+    """Format user message with optional trimmed read-only context and <text> wrapper."""
+    ctx = (prev_context or "").strip()
+    if len(ctx) > 180:
+        if ctx[-181].isspace():
+            ctx = ctx[-180:].strip()
+        else:
+            trimmed = ctx[-180:]
+            space_idx = trimmed.find(" ")
+            if space_idx != -1 and space_idx < len(trimmed) - 1:
+                trimmed = trimmed[space_idx + 1:]
+            ctx = trimmed.strip()
+    if ctx:
+        return f"<context>{ctx}</context>\n<text>{text}</text>"
+    return f"<text>{text}</text>"
+
+
+def compute_num_predict(text: str, target_lang: str = "en") -> int:
+    """Compute a safe dynamic Ollama num_predict token cap to prevent runaway completions."""
+    lang_code = target_lang.split("-")[0].lower() if target_lang else "en"
+    word_count = max(1, len((text or "").split()))
+    if lang_code in NON_LATIN_LANGS:
+        return min(512, max(64, int(word_count * 5.0) + 32))
+    return min(512, max(48, int(word_count * 3.5) + 24))
+
+
+def is_expansion_anomaly(source_text: str, translated_text: str, target_lang: str = "en") -> bool:
+    """Detect runaway LLM completion or Bible-verse hallucination beyond source length."""
+    if not source_text or not translated_text:
+        return False
+    lang_code = target_lang.split("-")[0].lower() if target_lang else "en"
+    src_words = max(1, len(source_text.split()))
+    trans_words = len(translated_text.split())
+    char_ratio_limit = 3.2 if lang_code in NON_LATIN_LANGS else 2.6
+    return (
+        len(translated_text) > max(140, len(source_text) * char_ratio_limit)
+        or trans_words > max(22, int(src_words * 2.6))
+    )
 
 META_PATTERNS = [
     # English
@@ -59,6 +128,10 @@ def clean_translation_meta(text: str) -> str:
     if not text:
         return ""
     cleaned = text.strip()
+
+    # Strip any echoed <context>...</context> blocks and <text>/</text> wrapper tags
+    cleaned = re.sub(r'(?is)<context>.*?</context>', '', cleaned).strip()
+    cleaned = re.sub(r'(?i)</?text>', '', cleaned).strip()
 
     # If the LLM output a multi-line response with blank line, translation is paragraph 1
     if "\n\n" in cleaned:
@@ -125,7 +198,13 @@ class Translator:
                 except ImportError:
                     print("Warning: google-cloud-translate not installed.")
 
-    async def translate_text_async(self, text: str, target_lang: str, source_lang: Optional[str] = None) -> str:
+    async def translate_text_async(
+        self,
+        text: str,
+        target_lang: str,
+        source_lang: Optional[str] = None,
+        prev_context: str = "",
+    ) -> str:
         """Translate text using cloud or local backend."""
         if not text or "***" in text:
             return text
@@ -139,7 +218,7 @@ class Translator:
         if self.pipeline_mode == "cloud":
             return await self._translate_cloud(text, target_lang, source_lang)
         else:
-            return await self._translate_local(text, target_lang, source_lang)
+            return await self._translate_local(text, target_lang, source_lang, prev_context=prev_context)
 
     async def _translate_cloud(self, text: str, target_lang: str, source_lang: Optional[str] = None) -> str:
         """Google Cloud Translate."""
@@ -167,25 +246,22 @@ class Translator:
 
         return await loop.run_in_executor(None, _call)
 
-    async def _translate_local(self, text: str, target_lang: str, source_lang: Optional[str] = None) -> str:
+    async def _translate_local(
+        self,
+        text: str,
+        target_lang: str,
+        source_lang: Optional[str] = None,
+        prev_context: str = "",
+    ) -> str:
         """Ollama AsyncClient translation."""
         lang_code = target_lang.split("-")[0].lower() if target_lang else "en"
         lang_name = LANG_NAMES.get(lang_code, target_lang)
         source_code = (source_lang.split("-")[0] if source_lang else self.source_lang.split("-")[0]).lower()
         source_lang_name = LANG_NAMES.get(source_code, source_code)
 
-        system_prompt = (
-            f"You are an automated real-time speech subtitle translation engine for church services.\n"
-            f"Translate from {source_lang_name} to {lang_name}.\n\n"
-            "CORE DIRECTIVES:\n"
-            "1. You are a silent translation machine, not an assistant. You have no personality and never converse.\n"
-            f"2. Output ONLY the raw translated text in {lang_name}. Absolutely zero explanations, notes, intros, or conversation.\n"
-            "3. The input is live spoken audio transcribed in real-time. It frequently contains sentence fragments, pauses, and dangling words (e.g. 'over.', 'en.', 'maar.').\n"
-            f"4. When input ends on an incomplete thought or trailing word, translate those exact words directly into {lang_name} and stop immediately.\n"
-            "5. Never explain words, never comment on missing context or grammar, and never ask for more context in any language.\n"
-            "6. Translate accurately and without omissions. Never omit proper names, biblical figures (e.g. David, Jesus, Moses, Paul), locations, numbers, or clauses.\n"
-            "7. Do not summarize, condense, or simplify the text.\n"
-        )
+        system_prompt = build_translation_system_prompt(source_lang_name, lang_name)
+        user_message = build_translation_user_message(text, prev_context=prev_context)
+        num_predict = compute_num_predict(text, lang_code)
 
         try:
             from ollama import AsyncClient
@@ -194,13 +270,41 @@ class Translator:
                 model=self.ollama_model,
                 messages=[
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": text},
+                    {"role": "user", "content": user_message},
                 ],
-                options={"temperature": 0},
+                options={"temperature": 0, "num_ctx": 2048, "num_predict": num_predict},
                 keep_alive=-1,
             )
             raw = response["message"]["content"].strip()
-            return clean_translation_meta(raw)
+            cleaned = clean_translation_meta(raw)
+
+            if is_expansion_anomaly(text, cleaned, lang_code):
+                logging.warning(
+                    f"[Translator] Expansion anomaly detected ({source_code}->{lang_code}): "
+                    f"src_len={len(text)}, trans_len={len(cleaned)}. Retrying strictly without context."
+                )
+                retry_num_predict = max(32, int(max(1, len(text.split())) * 2.2) + 12)
+                retry_system_prompt = (
+                    system_prompt
+                    + "\nCRITICAL: Previous attempt expanded beyond source text. "
+                    "Translate ONLY the literal words in <text>. Do NOT quote or add Bible verses."
+                )
+                retry_user_message = build_translation_user_message(text, prev_context="")
+                retry_resp = await client.chat(
+                    model=self.ollama_model,
+                    messages=[
+                        {"role": "system", "content": retry_system_prompt},
+                        {"role": "user", "content": retry_user_message},
+                    ],
+                    options={"temperature": 0, "num_ctx": 2048, "num_predict": retry_num_predict},
+                    keep_alive=-1,
+                )
+                retry_raw = retry_resp["message"]["content"].strip()
+                retry_cleaned = clean_translation_meta(retry_raw)
+                if retry_cleaned:
+                    return retry_cleaned
+
+            return cleaned
         except Exception as e:
             print(f"Translation Error ({target_lang}): {e}")
             return text

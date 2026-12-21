@@ -31,6 +31,40 @@ from core.translation import clean_translation_meta
 from core.utils import DEFAULT_RUNPOD_GPU, get_runpod_gpu_fallbacks
 
 
+class BoundedOrderedSet:
+    """Insertion-ordered set backed by dict with automatic FIFO eviction at maxlen."""
+
+    def __init__(self, maxlen: int = 200):
+        self.maxlen = maxlen
+        self._data: Dict[object, None] = {}
+
+    def add(self, item) -> None:
+        if item in self._data:
+            return
+        self._data[item] = None
+        while len(self._data) > self.maxlen:
+            oldest = next(iter(self._data))
+            del self._data[oldest]
+
+    def discard(self, item) -> None:
+        self._data.pop(item, None)
+
+    def clear(self) -> None:
+        self._data.clear()
+
+    def __contains__(self, item) -> bool:
+        return item in self._data
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __bool__(self) -> bool:
+        return bool(self._data)
+
+
 class RunPodResponse:
     """Wrapper around urllib response providing status_code, json(), text, and context-manager support."""
 
@@ -256,7 +290,7 @@ def condense_runpod_logs(raw_logs: str) -> Tuple[str, List[str]]:
             stage += f" ({progress_info})"
     elif any(k in full_text for k in ["automated setup_once", "first run detected"]):
         stage = "Automatische eerste initialisatie van Global Volume (duurt ~3-5m)..."
-    elif any(k in full_text for k in ["faster-whisper", "whisper model loaded", "loading faster-whisper", "aya-expanse", "model list cache"]):
+    elif any(k in full_text for k in ["faster-whisper", "whisper model loaded", "loading faster-whisper", "aya-expanse", "gemma3", "model list cache"]):
         stage = "AI-modellen laden in GPU VRAM (large-v3 / aya-expanse)"
     elif any(k in full_text for k in ["start container", "create container", "starting container", "created container"]):
         stage = "Container starten op host"
@@ -419,8 +453,8 @@ class RunPodSTTEngine(BaseSTTEngine):
         self.segment_full_transcripts: Dict[str, str] = {}
         self.segment_translations: Dict[str, Dict[str, str]] = {}
         self.segment_status: Dict[str, str] = {}
-        self.suppressed_seg_ids: Set[str] = set()
-        self.finalized_segments: Set[str] = set()
+        self.suppressed_seg_ids: BoundedOrderedSet = BoundedOrderedSet(maxlen=200)
+        self.finalized_segments: BoundedOrderedSet = BoundedOrderedSet(maxlen=200)
         self.last_transcript: str = ""
         self.last_interim_s: float = 0.0
         self.is_current_interim: bool = False
@@ -439,6 +473,7 @@ class RunPodSTTEngine(BaseSTTEngine):
         self.active_gpu_name: Optional[str] = os.getenv("RUNPOD_GPU_ID", DEFAULT_RUNPOD_GPU)
         self.proxy_url: Optional[str] = None
         self.direct_tcp_url: Optional[str] = None
+        self.config_dirty: bool = False
         if self.engine and hasattr(self.engine, "audio_stream"):
             self.engine.audio_stream.is_connected = False
 
@@ -551,7 +586,8 @@ class RunPodSTTEngine(BaseSTTEngine):
 
         # 2. Fallback: Legacy GraphQL query
         print(f"[RunPod] REST API v2 pods list failed ({fallback_reason}), falling back to legacy GraphQL...")
-        gql_url = f"https://api.runpod.io/graphql?api_key={api_key}"
+        gql_url = "https://api.runpod.io/graphql"
+        gql_headers = {"Authorization": f"Bearer {api_key}"}
         query = '''
         query Pods {
           myself {
@@ -576,7 +612,7 @@ class RunPodSTTEngine(BaseSTTEngine):
         }
         '''
         try:
-            resp = _runpod_request("POST", gql_url, json_payload={"query": query}, timeout=10.0)
+            resp = _runpod_request("POST", gql_url, headers=gql_headers, json_payload={"query": query}, timeout=10.0)
             res = resp.json()
             raw_pods = res.get("data", {}).get("myself", {}).get("pods", [])
             normalized = []
@@ -727,7 +763,7 @@ class RunPodSTTEngine(BaseSTTEngine):
 
         try:
             api_key = api_key.strip().strip('\'" ')
-            url = f"https://api.runpod.io/graphql?api_key={api_key}"
+            url = "https://api.runpod.io/graphql"
 
             # 1. Primary: Attempt REST API v2
             v2_headers = {"Authorization": f"Bearer {api_key}"}
@@ -776,7 +812,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                 print(f"[RunPod Template] Template {template_id} ports '{ports}' via REST API v2 require update; applying via GraphQL mutation...")
             else:
                 # 2. Fallback: Query via Legacy GraphQL
-                url = f"https://api.runpod.io/graphql?api_key={api_key}"
+                url = "https://api.runpod.io/graphql"
                 query = """
                 query PodTemplates {
                   myself {
@@ -797,7 +833,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                   }
                 }
                 """
-                resp = _runpod_request("POST", url, json_payload={"query": query}, timeout=10.0)
+                resp = _runpod_request("POST", url, headers=v2_headers, json_payload={"query": query}, timeout=10.0)
                 res = resp.json()
 
                 pod_templates = res.get("data", {}).get("myself", {}).get("podTemplates", [])
@@ -832,7 +868,7 @@ class RunPodSTTEngine(BaseSTTEngine):
               }}
             }}
             """
-            mut_resp = _runpod_request("POST", url, json_payload={"query": mutation}, timeout=10.0)
+            mut_resp = _runpod_request("POST", url, headers=v2_headers, json_payload={"query": mutation}, timeout=10.0)
             mut_res = mut_resp.json()
 
             if "errors" in mut_res:
@@ -944,7 +980,8 @@ class RunPodSTTEngine(BaseSTTEngine):
             else:
                 # Fallback to legacy GraphQL mutation
                 print(f"[RunPod Deploy GraphQL] Attempting to rent {gpu_id} in {region_display}...")
-                url = f"https://api.runpod.io/graphql?api_key={api_key}"
+                url = "https://api.runpod.io/graphql"
+                gql_headers = {"Authorization": f"Bearer {api_key}"}
                 vol_clause = f'networkVolumeId: "{volume_id}",' if volume_id else ''
                 dc_clause = f'dataCenterId: "{dc_id}",' if dc_id else ''
 
@@ -967,7 +1004,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                 }}
                 '''
                 try:
-                    with _runpod_request("POST", url, json_payload={"query": mutation}, timeout=15.0) as f:
+                    with _runpod_request("POST", url, headers=gql_headers, json_payload={"query": mutation}, timeout=15.0) as f:
                         res = f.json()
                         if "errors" in res:
                             err_msg = res["errors"][0].get("message", "")
@@ -1065,13 +1102,13 @@ class RunPodSTTEngine(BaseSTTEngine):
 
         # 2. Fallback: GraphQL podTerminate mutation
         try:
-            url = f"https://api.runpod.io/graphql?api_key={api_key}"
+            url = "https://api.runpod.io/graphql"
             mutation = f'''
             mutation {{
               podTerminate(input: {{podId: "{pod_id}"}})
             }}
             '''
-            resp = _runpod_request("POST", url, json_payload={"query": mutation}, timeout=10.0)
+            resp = _runpod_request("POST", url, headers={"Authorization": f"Bearer {api_key}"}, json_payload={"query": mutation}, timeout=10.0)
             res = resp.json()
             if "errors" in res:
                 print(f"[RunPod Terminate] GraphQL fallback error terminating pod {pod_id}: {res['errors']}")
@@ -1541,6 +1578,9 @@ class RunPodSTTEngine(BaseSTTEngine):
                             self.engine.audio_stream.start()
 
                     self.engine.reset_session_timer(reason="runpod_connected")
+                    self.config_dirty = False
+                    _glos_text = getattr(self.engine, 'glossary_text', "")
+                    _glos_phrases = getattr(self.engine, 'glossary_phrases', [])
                     await ws.send(json.dumps({
                         "action": "config",
                         "reset_timer": True,
@@ -1550,7 +1590,9 @@ class RunPodSTTEngine(BaseSTTEngine):
                         "target_lang_3": self.engine.target_lang_3,
                         "target_lang_4": self.engine.target_lang_4,
                         "enable_trans_3": getattr(self.engine, 'enable_trans_3', True),
-                        "enable_trans_4": getattr(self.engine, 'enable_trans_4', True)
+                        "enable_trans_4": getattr(self.engine, 'enable_trans_4', True),
+                        "glossary_text": _glos_text if isinstance(_glos_text, str) else "",
+                        "glossary_phrases": list(_glos_phrases) if isinstance(_glos_phrases, (list, tuple)) else [],
                     }))
                     print(f"[RunPod] Connected & Session timer reset ({int(self.engine.initial_session_window_minutes)}m sliding window started).")
 
@@ -1602,8 +1644,9 @@ class RunPodSTTEngine(BaseSTTEngine):
                                         data["status"] = "final"
                                         self.segment_status[client_seg_id] = "final"
                                     elif "col1_text" in data:
-                                        if self.pending_status:
-                                            data["status"] = self.pending_status
+                                        if data.get("status") not in ("final", "interim"):
+                                            if self.pending_status:
+                                                data["status"] = self.pending_status
                                         self.segment_status[client_seg_id] = data.get("status", "final")
                                     else:
                                         # Translation message inherits the segment's actual status (interim or final)
@@ -1640,9 +1683,6 @@ class RunPodSTTEngine(BaseSTTEngine):
                                         print(f"[RunPod STT] Suppressed hallucination chunk for '{client_seg_id}': '{full_text}' (is_final={is_final})")
                                         if is_final:
                                             self.suppressed_seg_ids.add(client_seg_id)
-                                            if len(self.suppressed_seg_ids) > 200:
-                                                oldest_suppressed = next(iter(self.suppressed_seg_ids))
-                                                self.suppressed_seg_ids.discard(oldest_suppressed)
                                         continue
 
                                     # Valid speech confirmed: unsuppress segment so translations pass through
@@ -1779,13 +1819,6 @@ class RunPodSTTEngine(BaseSTTEngine):
                                 if len(self.segment_status) > 100:
                                     oldest = next(iter(self.segment_status))
                                     del self.segment_status[oldest]
-
-                                if len(self.suppressed_seg_ids) > 100:
-                                    oldest = next(iter(self.suppressed_seg_ids))
-                                    self.suppressed_seg_ids.discard(oldest)
-
-                                if len(self.finalized_segments) > 100:
-                                    oldest = next(iter(self.finalized_segments))
                         except Exception as e:
                             if self.intentional_shutdown:
                                 print("[RunPod] WebSocket closed normally after intentional podStop.")
@@ -1807,8 +1840,8 @@ class RunPodSTTEngine(BaseSTTEngine):
                     self.segment_full_transcripts = {}
                     self.segment_translations = {}
                     self.segment_status = {}
-                    self.suppressed_seg_ids = set()
-                    self.finalized_segments = set()
+                    self.suppressed_seg_ids = BoundedOrderedSet(maxlen=200)
+                    self.finalized_segments = BoundedOrderedSet(maxlen=200)
                     self.last_transcript = ""
                     self.last_interim_s = 0.0
                     self.is_current_interim = False
@@ -1818,6 +1851,24 @@ class RunPodSTTEngine(BaseSTTEngine):
                     self.last_trans_latency_ms = None
 
                     while not self.engine.restart_required:
+                        if self.config_dirty:
+                            self.config_dirty = False
+                            _glos_text = getattr(self.engine, 'glossary_text', "")
+                            _glos_phrases = getattr(self.engine, 'glossary_phrases', [])
+                            await ws.send(json.dumps({
+                                "action": "config",
+                                "source_lang": self.engine.source_lang,
+                                "target_lang_1": self.engine.target_lang_1,
+                                "target_lang_2": self.engine.target_lang_2,
+                                "target_lang_3": self.engine.target_lang_3,
+                                "target_lang_4": self.engine.target_lang_4,
+                                "enable_trans_3": getattr(self.engine, 'enable_trans_3', True),
+                                "enable_trans_4": getattr(self.engine, 'enable_trans_4', True),
+                                "glossary_text": _glos_text if isinstance(_glos_text, str) else "",
+                                "glossary_phrases": list(_glos_phrases) if isinstance(_glos_phrases, (list, tuple)) else [],
+                            }))
+                            print("[RunPod] Synced updated config live to RunPod server.")
+
                         if time.time() > self.engine.session_expiry_time:
                             if not getattr(self.engine, "_session_expired", False):
                                 if hasattr(self.engine, "_session_expired"):
@@ -1928,9 +1979,6 @@ class RunPodSTTEngine(BaseSTTEngine):
                                 self.active_seg_id = f"seg_{int(time.time()*1000)}"
                             seg_id = self.active_seg_id
                             self.finalized_segments.add(seg_id)
-                            if len(self.finalized_segments) > 200:
-                                oldest = next(iter(self.finalized_segments))
-                                self.finalized_segments.discard(oldest)
                             self.pending_seg_id = seg_id
                             self.pending_status = "final"
                             self.is_current_interim = False

@@ -396,46 +396,62 @@ class AudioStream:
 
         vban_pcm_accumulator = bytearray()
 
-        while self.running:
+        try:
+            while self.running:
+                try:
+                    data, addr = sock.recvfrom(2048)
+
+                    if not self.is_connected:
+                        vban_pcm_accumulator.clear()
+                        continue
+
+                    if len(data) <= 28:
+                        continue
+
+                    vban_header = data[:28]
+                    tag, sp_sr, sams, chans, fmt, stream_name, frame = struct.unpack("<4sBBBB16sI", vban_header)
+
+                    if tag != b'VBAN':
+                        continue
+
+                    stream_name_str = stream_name.decode('ascii', 'replace').strip('\x00').strip().lower()
+                    if stream_name_str != vban_target:
+                        continue
+
+                    sr_index = sp_sr & 0x1F
+                    sample_rate = SR_LIST[sr_index] if sr_index < len(SR_LIST) else 48000
+                    nb_channels = chans + 1
+
+                    payload = data[28:]
+
+                    # Push uncompressed VBAN UDP chunk straight to resampler -> audio Queue
+                    resampled = self._resample_for_stt(payload, sample_rate, nb_channels, 2)
+
+                    if not self.is_connected:
+                        vban_pcm_accumulator.clear()
+                        continue
+
+                    if resampled:
+                        vban_pcm_accumulator.extend(resampled)
+                        # WebRTC VAD requires exact 10, 20 or 30ms.
+                        # At 16kHz 16-bit mono: 30ms = 480 frames = 960 bytes.
+                        TARGET_BYTES = 960
+                        while len(vban_pcm_accumulator) >= TARGET_BYTES:
+                            exact_chunk = bytes(vban_pcm_accumulator[:TARGET_BYTES])
+                            vban_pcm_accumulator = vban_pcm_accumulator[TARGET_BYTES:]
+                            self.queue.put(exact_chunk)
+                except socket.timeout:
+                    if not self.is_connected:
+                        vban_pcm_accumulator.clear()
+                    continue
+                except Exception as e:
+                    print(f"VBAN read error: {e}")
+                    time.sleep(1)
+        finally:
             try:
-                data, addr = sock.recvfrom(2048)
-
-                if len(data) <= 28:
-                    continue
-
-                vban_header = data[:28]
-                tag, sp_sr, sams, chans, fmt, stream_name, frame = struct.unpack("<4sBBBB16sI", vban_header)
-
-                if tag != b'VBAN':
-                    continue
-
-                stream_name_str = stream_name.decode('ascii', 'replace').strip('\x00').strip().lower()
-                if stream_name_str != vban_target:
-                    continue
-
-                sr_index = sp_sr & 0x1F
-                sample_rate = SR_LIST[sr_index] if sr_index < len(SR_LIST) else 48000
-                nb_channels = chans + 1
-
-                payload = data[28:]
-
-                # Push uncompressed VBAN UDP chunk straight to resampler -> audio Queue
-                resampled = self._resample_for_stt(payload, sample_rate, nb_channels, 2)
-
-                if resampled:
-                    vban_pcm_accumulator.extend(resampled)
-                    # WebRTC VAD requires exact 10, 20 or 30ms.
-                    # At 16kHz 16-bit mono: 30ms = 480 frames = 960 bytes.
-                    TARGET_BYTES = 960
-                    while len(vban_pcm_accumulator) >= TARGET_BYTES:
-                        exact_chunk = bytes(vban_pcm_accumulator[:TARGET_BYTES])
-                        vban_pcm_accumulator = vban_pcm_accumulator[TARGET_BYTES:]
-                        self.queue.put(exact_chunk)
-            except socket.timeout:
-                continue
-            except Exception as e:
-                print(f"VBAN read error: {e}")
-                time.sleep(1)
+                sock.close()
+            except Exception:
+                pass
 
     def _read_file_loop(self):
         demo_name = os.getenv("DEMO_FILE_PATH", "2025-12-14-1000.wav")

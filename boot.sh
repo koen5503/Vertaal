@@ -13,8 +13,8 @@
 set -euo pipefail
 
 # Self-update boot.sh at the very top to always match repository
-OLLAMA_VERSION="0.5.7"
-BUNDLE_VERSION="2026.11.1+bc79cf0b"
+OLLAMA_VERSION="0.6.5"
+BUNDLE_VERSION="2026.11.1+defe4893"
 REPO_BRANCH="${RUNPOD_REPO_BRANCH:-feature/local-mac-ai-pipeline}"
 REPO_RAW="${RUNPOD_REPO_RAW:-https://raw.githubusercontent.com/koen5503/Vertaal/${REPO_BRANCH}}"
 FALLBACK_REPO_RAW="https://raw.githubusercontent.com/koen5503/Vertaal/main"

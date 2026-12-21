@@ -230,7 +230,7 @@ class LocalSTTEngine(BaseSTTEngine):
         self.silence_heartbeat_sec: float = float(os.getenv("SILENCE_HEARTBEAT_SEC", "60"))
         self.last_speech_or_heartbeat_time: float = time.time()
 
-    def transcribe_buffer(self) -> Optional[str]:
+    def transcribe_buffer(self, is_same_segment: bool = False) -> Optional[str]:
         """Convert accumulated audio buffer to numpy and run mlx-whisper."""
         if len(self.audio_buffer) < CHUNK_SIZE * 2:
             return None
@@ -268,6 +268,7 @@ class LocalSTTEngine(BaseSTTEngine):
                 raw_text,
                 last_transcript=self.last_transcript,
                 glossary_phrases=self.engine.glossary_phrases,
+                is_same_segment=is_same_segment,
             )
         except Exception as e:
             print(f"Whisper Transcription Error: {e}")
@@ -378,10 +379,11 @@ class LocalSTTEngine(BaseSTTEngine):
                     continue
 
                 seg_id = self.active_seg_id or f"seg_{int(time.time()*1000)}"
+                is_same_segment = bool(self.active_seg_id and self.last_interim_s > 0)
                 reason = "hard_ceiling" if is_hard_ceiling else ("force_flush" if is_force_flush else f"pause_{silence_ms}ms")
                 print(f"Finalizing {seg_id} ({reason}, dur={buffer_duration_s:.1f}s, speech={self.speech_frames}f)...")
 
-                transcript = await loop.run_in_executor(None, self.transcribe_buffer)
+                transcript = await loop.run_in_executor(None, self.transcribe_buffer, is_same_segment)
 
                 if transcript:
                     print(f"STT [final]: '{transcript}'")
@@ -432,12 +434,13 @@ class LocalSTTEngine(BaseSTTEngine):
 
             # --- Incremental Interim Trigger (Option B: continuous speech reaching interim interval) ---
             elif is_interim_interval and self.speech_frames >= getattr(self.engine, 'min_speech_frames', 10):
+                is_same_segment = bool(self.active_seg_id and self.last_interim_s > 0)
                 if not self.active_seg_id:
                     self.active_seg_id = f"seg_{int(time.time()*1000)}"
                 seg_id = self.active_seg_id
 
                 print(f"Interim update for {seg_id} (dur={buffer_duration_s:.1f}s, speech={self.speech_frames}f)...")
-                transcript = await loop.run_in_executor(None, self.transcribe_buffer)
+                transcript = await loop.run_in_executor(None, self.transcribe_buffer, is_same_segment)
 
                 if transcript:
                     print(f"STT [interim]: '{transcript}'")

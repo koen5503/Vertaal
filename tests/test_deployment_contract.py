@@ -278,7 +278,9 @@ class TestDeploymentContract(unittest.TestCase):
 
         # Whisper maintains full accuracy (standard beam search and prompt context preserved)
         self.assertIn('"task": "transcribe"', server_src)
-        self.assertIn('transcribe_args["initial_prompt"] = last_transcript', server_src)
+        self.assertIn('transcribe_args["initial_prompt"] =', server_src)
+        self.assertIn('last_transcript', server_src)
+        self.assertIn('glossary_text', server_src)
         self.assertIn('"temperature": 0.0', server_src)
         self.assertIn('"condition_on_previous_text": False', server_src)
 
@@ -546,12 +548,20 @@ class TestDeploymentContract(unittest.TestCase):
         self.assertIn("/root/venv/bin/pip freeze", self.setup_src)
 
         # 3. OLLAMA_VERSION and install.sh pin
-        self.assertIn('OLLAMA_VERSION="0.5.7"', self.boot_src)
-        self.assertIn('OLLAMA_VERSION="0.5.7"', self.setup_src)
+        self.assertIn('OLLAMA_VERSION="0.6.5"', self.boot_src)
+        self.assertIn('OLLAMA_VERSION="0.6.5"', self.setup_src)
         self.assertIn('curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION="$OLLAMA_VERSION" sh', self.boot_src)
         self.assertIn('curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION="$OLLAMA_VERSION" sh', self.setup_src)
         self.assertNotIn("https://ollama.com/install.sh | sh", self.boot_src)
         self.assertNotIn("https://ollama.com/install.sh | sh", self.setup_src)
+
+        # 3b. gemma3:12b manifest check & pull in setup_once.sh
+        self.assertIn(
+            '[ -f "/workspace/models/ollama/manifests/registry.ollama.ai/library/gemma3/12b" ]',
+            self.setup_src,
+            "setup_once.sh must check specifically for the gemma3/12b manifest",
+        )
+        self.assertIn("ollama pull gemma3:12b", self.setup_src)
 
         # 4. requirements-pod.txt sync
         self.assertIn('sync_repo_file "requirements-pod.txt" "/workspace/app/requirements-pod.txt"', self.boot_src)
@@ -760,7 +770,13 @@ class TestDeploymentContract(unittest.TestCase):
         with open(runpod_path, "r", encoding="utf-8") as f:
             server_src = f.read()
 
-        self.assertIn("from core.translation import clean_translation_meta, LANG_NAMES", server_src)
+        self.assertIn("from core.translation import (", server_src)
+        self.assertIn("build_translation_system_prompt", server_src)
+        self.assertIn("build_translation_user_message", server_src)
+        self.assertIn("clean_translation_meta", server_src)
+        self.assertIn("compute_num_predict", server_src)
+        self.assertIn("is_expansion_anomaly", server_src)
+        self.assertIn("LANG_NAMES", server_src)
         self.assertIn("from core.stt.local_engine import (", server_src)
         self.assertIn("TAIL_HALLUCINATION_PATTERN", server_src)
         self.assertIn("NOISE_HALLUCINATION_PHRASES", server_src)

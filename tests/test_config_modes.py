@@ -79,11 +79,11 @@ class TestConfigModes(unittest.TestCase):
         self.assertEqual(cfg["source_lang"], "nl-NL")
         self.assertEqual(cfg["target_lang_1"], "en")
         self.assertEqual(cfg["target_lang_2"], "ru")
-        self.assertEqual(cfg["target_lang_3"], "de")
+        self.assertEqual(cfg["target_lang_3"], "fa")
         self.assertEqual(cfg["target_lang_4"], "nl-NL")
 
-        # 3rd & 4th language switches default to False
-        self.assertFalse(cfg["enable_trans_3"])
+        # 3rd direct language defaults to True; 4th optional back-translation defaults to False
+        self.assertTrue(cfg["enable_trans_3"])
         self.assertFalse(cfg["enable_trans_4"])
 
         # Intervals and thresholds

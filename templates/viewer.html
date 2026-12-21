@@ -211,8 +211,8 @@
         <div style="font-weight: bold; margin-bottom: 5px; border-bottom: 1px solid #eee; padding-bottom: 5px;">Show Columns</div>
         <label class="toggle-item"><input type="checkbox" data-col="source" checked> <span id="label-source">Nederlands</span></label>
         <label class="toggle-item"><input type="checkbox" data-col="trans1" checked> <span id="label-trans1">English</span></label>
-        <label class="toggle-item" id="toggle-3-container"><input type="checkbox" data-col="trans3" checked> <span id="label-trans3">Deutsch</span></label>
         <label class="toggle-item"><input type="checkbox" data-col="trans2" checked> <span id="label-trans2">Русский</span></label>
+        <label class="toggle-item" id="toggle-3-container"><input type="checkbox" data-col="trans3" checked> <span id="label-trans3">فارسی</span></label>
         <label class="toggle-item" id="toggle-4-container"><input type="checkbox" data-col="trans4" checked> <span id="label-trans4">Nederlands</span></label>
     </div>
 
@@ -225,13 +225,13 @@
             <div class="column-header" id="header-trans1">English</div>
             <div class="column-content" id="list-trans1"></div>
         </div>
-        <div class="column" id="col-trans3">
-            <div class="column-header" id="header-trans3">Deutsch</div>
-            <div class="column-content" id="list-trans3"></div>
-        </div>
         <div class="column" id="col-trans2">
             <div class="column-header" id="header-trans2">Русский</div>
             <div class="column-content" id="list-trans2"></div>
+        </div>
+        <div class="column" id="col-trans3">
+            <div class="column-header" id="header-trans3">فارسی</div>
+            <div class="column-content" id="list-trans3" dir="rtl" style="text-align: right;"></div>
         </div>
         <div class="column" id="col-trans4">
             <div class="column-header" id="header-trans4">Nederlands</div>
@@ -247,7 +247,7 @@
         const mainGrid = document.getElementById('main-grid');
         const settingsPanel = document.getElementById('settings-panel');
         
-        let serverEnabled = { trans3: true, trans4: true };
+        let serverEnabled = { trans3: true, trans4: false };
         let userVisibility = JSON.parse(localStorage.getItem('viewer_visibility') || '{"source":true,"trans1":true,"trans2":true,"trans3":true,"trans4":true}');
 
         const segments = { source: {}, trans1: {}, trans2: {}, trans3: {}, trans4: {} };
@@ -283,6 +283,15 @@
             return LANG_DISPLAY[clean] || LANG_DISPLAY[clean.split('-')[0]] || code.toUpperCase();
         }
 
+        function applyColumnDirection(listId, langCode) {
+            const listEl = document.getElementById(listId);
+            if (!listEl) return;
+            const clean = String(langCode || '').toLowerCase().trim();
+            const isRtl = clean.startsWith('fa') || clean.startsWith('ar');
+            listEl.dir = isRtl ? 'rtl' : 'ltr';
+            listEl.style.textAlign = isRtl ? 'right' : 'left';
+        }
+
         function updateLabels(data) {
             const src = data.source_lang;
             const t1 = data.target_lang_1;
@@ -296,6 +305,7 @@
                 if (h) h.innerText = text;
                 const l = document.getElementById('label-source');
                 if (l) l.innerText = text;
+                applyColumnDirection('list-source', src);
             }
             if (t1) {
                 const text = `${getLangLabel(t1, 'English')}`;
@@ -303,13 +313,7 @@
                 if (h) h.innerText = text;
                 const l = document.getElementById('label-trans1');
                 if (l) l.innerText = text;
-            }
-            if (t3) {
-                const text = `${getLangLabel(t3, 'Deutsch')}`;
-                const h = document.getElementById('header-trans3');
-                if (h) h.innerText = text;
-                const l = document.getElementById('label-trans3');
-                if (l) l.innerText = text;
+                applyColumnDirection('list-trans1', t1);
             }
             if (t2) {
                 const text = `${getLangLabel(t2, 'Русский')}`;
@@ -317,6 +321,15 @@
                 if (h) h.innerText = text;
                 const l = document.getElementById('label-trans2');
                 if (l) l.innerText = text;
+                applyColumnDirection('list-trans2', t2);
+            }
+            if (t3) {
+                const text = `${getLangLabel(t3, 'فارسی')}`;
+                const h = document.getElementById('header-trans3');
+                if (h) h.innerText = text;
+                const l = document.getElementById('label-trans3');
+                if (l) l.innerText = text;
+                applyColumnDirection('list-trans3', t3);
             }
             if (t4) {
                 const text = `${getLangLabel(t4, 'Nederlands')}`;
@@ -324,11 +337,12 @@
                 if (h) h.innerText = text;
                 const l = document.getElementById('label-trans4');
                 if (l) l.innerText = text;
+                applyColumnDirection('list-trans4', t4);
             }
         }
 
         function applyVisibility() {
-            const cols = ['source', 'trans1', 'trans3', 'trans2', 'trans4'];
+            const cols = ['source', 'trans1', 'trans2', 'trans3', 'trans4'];
             let visibleCount = 0;
             
             cols.forEach(c => {

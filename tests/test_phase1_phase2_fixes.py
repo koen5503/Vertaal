@@ -352,7 +352,7 @@ class TestPhase2RuntimeAndUIBugs(unittest.TestCase):
         mod.translate_text = fake_translate
 
         incoming = [
-            {"text": json.dumps({"action": "config", "source_lang": "nl", "target_lang_1": "en", "target_lang_2": "", "target_lang_3": "nl", "enable_trans_3": True, "enable_trans_4": False})},
+            {"text": json.dumps({"action": "config", "source_lang": "nl", "target_lang_1": "en", "target_lang_2": "", "target_lang_3": "", "target_lang_4": "nl", "enable_trans_3": False, "enable_trans_4": True, "back_trans_source": "trans1"})},
             {"bytes": b""},  # H6: empty binary frame must NOT crash with UnboundLocalError
             {"text": json.dumps({"action": "audio_meta", "seg_id": "seg_1", "status": "final"})},
             {"bytes": (b"\x00\x00\x00\x00" * 160)},  # 160 float32 samples

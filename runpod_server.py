@@ -341,9 +341,9 @@ async def websocket_endpoint(websocket: WebSocket):
     current_sample_width = 4
     last_processed_seg_id = None
     active_chain_tasks: Dict[str, asyncio.Task] = {}
-    chain_active_count: Dict[str, int] = {"trans1": 0, "trans2": 0}
-    chain_busy: Dict[str, bool] = {"trans1": False, "trans2": False}
-    chain_task_gen: Dict[str, int] = {"trans1": 0, "trans2": 0}
+    chain_active_count: Dict[str, int] = {"trans1": 0, "trans2": 0, "trans3": 0}
+    chain_busy: Dict[str, bool] = {"trans1": False, "trans2": False, "trans3": False}
+    chain_task_gen: Dict[str, int] = {"trans1": 0, "trans2": 0, "trans3": 0}
     latest_final_seg: Dict[str, str] = {}
     ws_send_lock = asyncio.Lock()
 
@@ -356,10 +356,11 @@ async def websocket_endpoint(websocket: WebSocket):
         "source_lang": "nl",
         "target_lang_1": "en",
         "target_lang_2": "ru",
-        "target_lang_3": "nl",
+        "target_lang_3": "fa",
         "target_lang_4": "nl",
         "enable_trans_3": True,
-        "enable_trans_4": True,
+        "enable_trans_4": False,
+        "back_trans_source": "trans1",
         "glossary_text": "",
         "glossary_phrases": [],
     }
@@ -491,9 +492,10 @@ async def websocket_endpoint(websocket: WebSocket):
                                 except Exception:
                                     pass
 
-                            # First translation (e.g. NL -> EN / RU)
+                            # First translation (direct from source_lang -> EN / RU / FA)
                             text_1 = await translate_text(current_text, lang_1, config["source_lang"], prev_context=prev_context_str)
-                            col_idx_1 = "col2_text" if col_key_1 == "trans1" else "col3_text"
+                            col_map_1 = {"trans1": "col2_text", "trans2": "col3_text", "trans3": "col4_text"}
+                            col_idx_1 = col_map_1.get(col_key_1, "col2_text")
 
                             is_superseded = (
                                 segment_status == "interim"
@@ -513,7 +515,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                 col_idx_1: text_1
                             })
 
-                            # Second translation (Back-translation: e.g. EN / RU -> NL) - ONLY on final chunks
+                            # Optional Back-translation (e.g. EN / RU / FA -> NL) - ONLY on final chunks
                             if col_key_2 and lang_2 and segment_status == "final":
                                 text_2 = await translate_text(text_1, lang_2, lang_1, prev_context="")
                                 col_idx_2 = "col4_text" if col_key_2 == "trans3" else "col5_text"
@@ -530,55 +532,47 @@ async def websocket_endpoint(websocket: WebSocket):
                             chain_active_count[col_key_1] = max(0, chain_active_count[col_key_1] - 1)
                             chain_busy[col_key_1] = (chain_active_count[col_key_1] > 0)
 
-                    # Chain 1: trans1 -> trans3 (Back-translation 1)
-                    if config.get("target_lang_1"):
-                        c3_key = "trans3" if config.get("enable_trans_3") else None
-                        c3_lang = config.get("target_lang_3") if config.get("enable_trans_3") else None
-                        if chain_busy.get("trans1", False):
+                    back_src = str(config.get("back_trans_source", "trans1")).strip().lower()
+                    if back_src not in ("trans1", "trans2", "trans3"):
+                        back_src = "trans1"
+                    back_enabled = bool(config.get("enable_trans_4")) and bool(config.get("target_lang_4"))
+                    back_lang = config.get("target_lang_4") if back_enabled else None
+
+                    def dispatch_direct_chain(chain_key: str, target_lang: str):
+                        c_back_key = "trans4" if (back_enabled and back_src == chain_key) else None
+                        c_back_lang = back_lang if c_back_key else None
+                        if chain_busy.get(chain_key, False):
                             if status == "final":
-                                chain_task_gen["trans1"] += 1
-                                my_gen1 = chain_task_gen["trans1"]
-                                latest_final_seg["trans1"] = seg_id
-                                prev1 = active_chain_tasks.get("trans1")
-                                active_chain_tasks["trans1"] = asyncio.create_task(
-                                    process_translation_chain("trans1", config.get("target_lang_1"), c3_key, c3_lang, seg_id, status, text, prev1, my_gen1, prev_ctx)
+                                chain_task_gen[chain_key] += 1
+                                my_gen = chain_task_gen[chain_key]
+                                latest_final_seg[chain_key] = seg_id
+                                prev_t = active_chain_tasks.get(chain_key)
+                                active_chain_tasks[chain_key] = asyncio.create_task(
+                                    process_translation_chain(chain_key, target_lang, c_back_key, c_back_lang, seg_id, status, text, prev_t, my_gen, prev_ctx)
                                 )
-                            # else: skip interim chunk while trans1 is busy to prevent socket aborts
+                            # else: skip interim chunk while chain is busy to prevent socket aborts
                         else:
-                            chain_task_gen["trans1"] += 1
-                            my_gen1 = chain_task_gen["trans1"]
+                            chain_task_gen[chain_key] += 1
+                            my_gen = chain_task_gen[chain_key]
                             if status == "final":
-                                latest_final_seg["trans1"] = seg_id
-                            chain_busy["trans1"] = True
-                            prev1 = active_chain_tasks.get("trans1")
-                            active_chain_tasks["trans1"] = asyncio.create_task(
-                                process_translation_chain("trans1", config.get("target_lang_1"), c3_key, c3_lang, seg_id, status, text, prev1, my_gen1, prev_ctx)
+                                latest_final_seg[chain_key] = seg_id
+                            chain_busy[chain_key] = True
+                            prev_t = active_chain_tasks.get(chain_key)
+                            active_chain_tasks[chain_key] = asyncio.create_task(
+                                process_translation_chain(chain_key, target_lang, c_back_key, c_back_lang, seg_id, status, text, prev_t, my_gen, prev_ctx)
                             )
 
-                    # Chain 2: trans2 -> trans4 (Back-translation 2)
+                    # Chain 1: Direct trans1 (default EN)
+                    if config.get("target_lang_1"):
+                        dispatch_direct_chain("trans1", config.get("target_lang_1"))
+
+                    # Chain 2: Direct trans2 (default RU)
                     if config.get("target_lang_2"):
-                        c4_key = "trans4" if config.get("enable_trans_4") else None
-                        c4_lang = config.get("target_lang_4") if config.get("enable_trans_4") else None
-                        if chain_busy.get("trans2", False):
-                            if status == "final":
-                                chain_task_gen["trans2"] += 1
-                                my_gen2 = chain_task_gen["trans2"]
-                                latest_final_seg["trans2"] = seg_id
-                                prev2 = active_chain_tasks.get("trans2")
-                                active_chain_tasks["trans2"] = asyncio.create_task(
-                                    process_translation_chain("trans2", config.get("target_lang_2"), c4_key, c4_lang, seg_id, status, text, prev2, my_gen2, prev_ctx)
-                                )
-                            # else: skip interim chunk while trans2 is busy to prevent socket aborts
-                        else:
-                            chain_task_gen["trans2"] += 1
-                            my_gen2 = chain_task_gen["trans2"]
-                            if status == "final":
-                                latest_final_seg["trans2"] = seg_id
-                            chain_busy["trans2"] = True
-                            prev2 = active_chain_tasks.get("trans2")
-                            active_chain_tasks["trans2"] = asyncio.create_task(
-                                process_translation_chain("trans2", config.get("target_lang_2"), c4_key, c4_lang, seg_id, status, text, prev2, my_gen2, prev_ctx)
-                            )
+                        dispatch_direct_chain("trans2", config.get("target_lang_2"))
+
+                    # Chain 3: Direct trans3 (default FA)
+                    if config.get("enable_trans_3") and config.get("target_lang_3"):
+                        dispatch_direct_chain("trans3", config.get("target_lang_3"))
                 except Exception as e:
                     logging.error(f"Error processing audio chunk: {e}", exc_info=True)
 

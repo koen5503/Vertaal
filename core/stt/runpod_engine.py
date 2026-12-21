@@ -1581,6 +1581,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                     self.config_dirty = False
                     _glos_text = getattr(self.engine, 'glossary_text', "")
                     _glos_phrases = getattr(self.engine, 'glossary_phrases', [])
+                    _bts = getattr(self.engine, 'back_trans_source', "trans1")
                     await ws.send(json.dumps({
                         "action": "config",
                         "reset_timer": True,
@@ -1590,7 +1591,8 @@ class RunPodSTTEngine(BaseSTTEngine):
                         "target_lang_3": self.engine.target_lang_3,
                         "target_lang_4": self.engine.target_lang_4,
                         "enable_trans_3": getattr(self.engine, 'enable_trans_3', True),
-                        "enable_trans_4": getattr(self.engine, 'enable_trans_4', True),
+                        "enable_trans_4": getattr(self.engine, 'enable_trans_4', False),
+                        "back_trans_source": _bts if isinstance(_bts, str) and _bts in ("trans1", "trans2", "trans3") else "trans1",
                         "glossary_text": _glos_text if isinstance(_glos_text, str) else "",
                         "glossary_phrases": list(_glos_phrases) if isinstance(_glos_phrases, (list, tuple)) else [],
                     }))
@@ -1855,6 +1857,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                             self.config_dirty = False
                             _glos_text = getattr(self.engine, 'glossary_text', "")
                             _glos_phrases = getattr(self.engine, 'glossary_phrases', [])
+                            _bts = getattr(self.engine, 'back_trans_source', "trans1")
                             await ws.send(json.dumps({
                                 "action": "config",
                                 "source_lang": self.engine.source_lang,
@@ -1863,7 +1866,8 @@ class RunPodSTTEngine(BaseSTTEngine):
                                 "target_lang_3": self.engine.target_lang_3,
                                 "target_lang_4": self.engine.target_lang_4,
                                 "enable_trans_3": getattr(self.engine, 'enable_trans_3', True),
-                                "enable_trans_4": getattr(self.engine, 'enable_trans_4', True),
+                                "enable_trans_4": getattr(self.engine, 'enable_trans_4', False),
+                                "back_trans_source": _bts if isinstance(_bts, str) and _bts in ("trans1", "trans2", "trans3") else "trans1",
                                 "glossary_text": _glos_text if isinstance(_glos_text, str) else "",
                                 "glossary_phrases": list(_glos_phrases) if isinstance(_glos_phrases, (list, tuple)) else [],
                             }))

@@ -402,28 +402,39 @@ class LocalSTTEngine(BaseSTTEngine):
                     log_text = f"'{transcript[:50]}'..." if len(transcript) > 50 else f"'{transcript}'"
                     print(f"Translate ({self.engine.translate_count} chars total): {log_text}")
 
-                    chain_3 = [(self.engine.target_lang_3, "trans3")] if getattr(self.engine, "enable_trans_3", True) else []
+                    back_src = getattr(self.engine, "back_trans_source", "trans1")
+                    back_chain = [(self.engine.target_lang_4, "trans4")] if (getattr(self.engine, "enable_trans_4", False) and self.engine.target_lang_4) else []
                     asyncio.create_task(
                         self.engine.handle_translation(
                             seg_id,
                             transcript,
                             self.engine.target_lang_1,
                             "trans1",
-                            chain_to=chain_3,
+                            chain_to=back_chain if back_src == "trans1" else [],
                             is_interim=False
                         )
                     )
-                    chain_4 = [(self.engine.target_lang_4, "trans4")] if getattr(self.engine, "enable_trans_4", True) else []
                     asyncio.create_task(
                         self.engine.handle_translation(
                             seg_id,
                             transcript,
                             self.engine.target_lang_2,
                             "trans2",
-                            chain_to=chain_4,
+                            chain_to=back_chain if back_src == "trans2" else [],
                             is_interim=False
                         )
                     )
+                    if getattr(self.engine, "enable_trans_3", True) and self.engine.target_lang_3:
+                        asyncio.create_task(
+                            self.engine.handle_translation(
+                                seg_id,
+                                transcript,
+                                self.engine.target_lang_3,
+                                "trans3",
+                                chain_to=back_chain if back_src == "trans3" else [],
+                                is_interim=False
+                            )
+                        )
 
                 self.audio_buffer = bytearray()
                 self.silence_frames = 0
@@ -452,27 +463,38 @@ class LocalSTTEngine(BaseSTTEngine):
                     }
                     await self.engine.broadcast(msg)
 
-                    chain_3 = [(self.engine.target_lang_3, "trans3")] if getattr(self.engine, "enable_trans_3", True) else []
+                    back_src = getattr(self.engine, "back_trans_source", "trans1")
+                    back_chain = [(self.engine.target_lang_4, "trans4")] if (getattr(self.engine, "enable_trans_4", False) and self.engine.target_lang_4) else []
                     asyncio.create_task(
                         self.engine.handle_translation(
                             seg_id,
                             transcript,
                             self.engine.target_lang_1,
                             "trans1",
-                            chain_to=chain_3,
+                            chain_to=back_chain if back_src == "trans1" else [],
                             is_interim=True
                         )
                     )
-                    chain_4 = [(self.engine.target_lang_4, "trans4")] if getattr(self.engine, "enable_trans_4", True) else []
                     asyncio.create_task(
                         self.engine.handle_translation(
                             seg_id,
                             transcript,
                             self.engine.target_lang_2,
                             "trans2",
-                            chain_to=chain_4,
+                            chain_to=back_chain if back_src == "trans2" else [],
                             is_interim=True
                         )
                     )
+                    if getattr(self.engine, "enable_trans_3", True) and self.engine.target_lang_3:
+                        asyncio.create_task(
+                            self.engine.handle_translation(
+                                seg_id,
+                                transcript,
+                                self.engine.target_lang_3,
+                                "trans3",
+                                chain_to=back_chain if back_src == "trans3" else [],
+                                is_interim=True
+                            )
+                        )
 
                 self.last_interim_s = buffer_duration_s

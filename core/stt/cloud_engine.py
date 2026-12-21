@@ -191,30 +191,42 @@ class CloudSTTEngine(BaseSTTEngine):
                     self.engine.last_translate_time = now
                     self.engine.translate_count += len(transcript) * 2
                     print(f"Translate ({self.engine.translate_count} chars total): '{transcript[:50]}'..." if len(transcript) > 50 else f"Translate ({self.engine.translate_count} chars total): '{transcript}'")
-                    chain_3 = [(self.engine.target_lang_3, "trans3")] if getattr(self.engine, "enable_trans_3", True) else []
+                    back_src = getattr(self.engine, "back_trans_source", "trans1")
+                    back_chain = [(self.engine.target_lang_4, "trans4")] if (getattr(self.engine, "enable_trans_4", False) and self.engine.target_lang_4) else []
                     asyncio.run_coroutine_threadsafe(
                         self.engine.handle_translation(
                             self.engine.current_seg_id,
                             transcript,
                             self.engine.target_lang_1,
                             "trans1",
-                            chain_to=chain_3,
+                            chain_to=back_chain if back_src == "trans1" else [],
                             is_interim=not is_final
                         ),
                         loop=loop
                     )
-                    chain_4 = [(self.engine.target_lang_4, "trans4")] if getattr(self.engine, "enable_trans_4", True) else []
                     asyncio.run_coroutine_threadsafe(
                         self.engine.handle_translation(
                             self.engine.current_seg_id,
                             transcript,
                             self.engine.target_lang_2,
                             "trans2",
-                            chain_to=chain_4,
+                            chain_to=back_chain if back_src == "trans2" else [],
                             is_interim=not is_final
                         ),
                         loop=loop
                     )
+                    if getattr(self.engine, "enable_trans_3", True) and self.engine.target_lang_3:
+                        asyncio.run_coroutine_threadsafe(
+                            self.engine.handle_translation(
+                                self.engine.current_seg_id,
+                                transcript,
+                                self.engine.target_lang_3,
+                                "trans3",
+                                chain_to=back_chain if back_src == "trans3" else [],
+                                is_interim=not is_final
+                            ),
+                            loop=loop
+                        )
 
                 if stop_event.is_set():
                     break

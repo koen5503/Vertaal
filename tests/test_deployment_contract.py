@@ -292,7 +292,7 @@ class TestDeploymentContract(unittest.TestCase):
         self.assertIn("active_chain_tasks", server_src)
         self.assertIn("chain_busy", server_src)
         self.assertIn('segment_status == "final"', server_src)
-        self.assertIn("export OLLAMA_NUM_PARALLEL=2", self.boot_src)
+        self.assertIn("export OLLAMA_NUM_PARALLEL=3", self.boot_src)
         self.assertIn("def warmup_ollama", server_src)
         self.assertIn("warmup_ollama(OLLAMA_MODEL", server_src)
 

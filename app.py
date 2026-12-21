@@ -209,8 +209,9 @@ async def websocket_endpoint(websocket: WebSocket):
     try:
         await websocket.send_json({
             "action": "init_config",
-            "enable_trans_3": getattr(engine, 'enable_trans_3', False),
+            "enable_trans_3": getattr(engine, 'enable_trans_3', True),
             "enable_trans_4": getattr(engine, 'enable_trans_4', False),
+            "back_trans_source": getattr(engine, 'back_trans_source', 'trans1'),
             "source_lang": engine.source_lang,
             "target_lang_1": engine.target_lang_1,
             "target_lang_2": engine.target_lang_2,
@@ -229,7 +230,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     await manager.broadcast({
                         "action": "init_config",
                         "enable_trans_3": getattr(engine, 'enable_trans_3', True),
-                        "enable_trans_4": getattr(engine, 'enable_trans_4', True),
+                        "enable_trans_4": getattr(engine, 'enable_trans_4', False),
+                        "back_trans_source": getattr(engine, 'back_trans_source', 'trans1'),
                         "source_lang": engine.source_lang,
                         "target_lang_1": engine.target_lang_1,
                         "target_lang_2": engine.target_lang_2,

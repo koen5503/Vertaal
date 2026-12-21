@@ -23,10 +23,12 @@ class TranscriptionEngine:
         self.source_lang = os.getenv("SOURCE_LANG", "nl-NL")
         self.target_lang_1 = os.getenv("TARGET_LANG_1", "en")
         self.target_lang_2 = os.getenv("TARGET_LANG_2", "ru")
-        self.target_lang_3 = os.getenv("TARGET_LANG_3", "de")
+        self.target_lang_3 = os.getenv("TARGET_LANG_3", "fa")
         self.target_lang_4 = os.getenv("TARGET_LANG_4", "nl-NL")
-        self.enable_trans_3 = parse_bool(os.getenv("ENABLE_TRANS_3", "false"))
+        self.enable_trans_3 = parse_bool(os.getenv("ENABLE_TRANS_3", "true"))
         self.enable_trans_4 = parse_bool(os.getenv("ENABLE_TRANS_4", "false"))
+        _raw_bts = os.getenv("BACK_TRANS_SOURCE", "trans1").strip().lower()
+        self.back_trans_source = _raw_bts if _raw_bts in ("trans1", "trans2", "trans3") else "trans1"
         self.is_paused = False
         self.restart_required = False
 
@@ -221,9 +223,15 @@ class TranscriptionEngine:
         if "enable_trans_4" in config:
             self.enable_trans_4 = config["enable_trans_4"]
 
+        if "back_trans_source" in config:
+            bts = str(config["back_trans_source"]).strip().lower()
+            if bts in ("trans1", "trans2", "trans3"):
+                self.back_trans_source = bts
+
         remote_config_keys = (
             "source_lang", "target_lang_1", "target_lang_2",
-            "target_lang_3", "target_lang_4", "enable_trans_3", "enable_trans_4"
+            "target_lang_3", "target_lang_4", "enable_trans_3", "enable_trans_4",
+            "back_trans_source",
         )
         if any(k in config for k in remote_config_keys) and hasattr(self.stt_engine, "config_dirty"):
             self.stt_engine.config_dirty = True
@@ -390,6 +398,7 @@ class TranscriptionEngine:
             "target_lang_2": self.target_lang_2,
             "target_lang_3": self.target_lang_3,
             "target_lang_4": self.target_lang_4,
+            "back_trans_source": self.back_trans_source,
             "device_index": getattr(self.audio_stream, "current_device_index", None),
             "remaining_sec": remaining_sec,
             "session_window_minutes": getattr(self, "initial_session_window_minutes", 15),

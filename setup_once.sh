@@ -13,8 +13,8 @@
 
 set -euo pipefail
 
-OLLAMA_VERSION="0.6.5"
-BUNDLE_VERSION="2026.11.1+defe4893"
+OLLAMA_VERSION="0.40.25"
+BUNDLE_VERSION="2026.11.1+7eeecc2e"
 REPO_BRANCH="${RUNPOD_REPO_BRANCH:-feature/local-mac-ai-pipeline}"
 REPO_RAW="${RUNPOD_REPO_RAW:-https://raw.githubusercontent.com/koen5503/Vertaal/${REPO_BRANCH}}"
 FALLBACK_REPO_RAW="https://raw.githubusercontent.com/koen5503/Vertaal/main"

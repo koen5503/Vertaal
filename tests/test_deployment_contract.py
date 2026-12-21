@@ -548,12 +548,13 @@ class TestDeploymentContract(unittest.TestCase):
         self.assertIn("/root/venv/bin/pip freeze", self.setup_src)
 
         # 3. OLLAMA_VERSION and install.sh pin
-        self.assertIn('OLLAMA_VERSION="0.6.5"', self.boot_src)
-        self.assertIn('OLLAMA_VERSION="0.6.5"', self.setup_src)
+        self.assertIn('OLLAMA_VERSION="0.40.25"', self.boot_src)
+        self.assertIn('OLLAMA_VERSION="0.40.25"', self.setup_src)
         self.assertIn('curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION="$OLLAMA_VERSION" sh', self.boot_src)
         self.assertIn('curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION="$OLLAMA_VERSION" sh', self.setup_src)
         self.assertNotIn("https://ollama.com/install.sh | sh", self.boot_src)
         self.assertNotIn("https://ollama.com/install.sh | sh", self.setup_src)
+        self.assertIn("rm -rf /workspace/.setup.lock 2>/dev/null || true", self.boot_src)
 
         # 3b. gemma3:12b manifest check & pull in setup_once.sh
         self.assertIn(

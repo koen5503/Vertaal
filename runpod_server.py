@@ -139,7 +139,7 @@ def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_ret
                     "model": model_name,
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
-                    "options": {"temperature": 0, "num_ctx": 2048},
+                    "options": {"temperature": 0, "num_ctx": 2048, "use_mmap": False},
                     "keep_alive": -1,
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
@@ -289,7 +289,7 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
             ],
-            options={"temperature": 0, "num_ctx": 2048, "num_predict": num_predict},
+            options={"temperature": 0, "num_ctx": 2048, "num_predict": num_predict, "use_mmap": False},
             keep_alive=-1,
         )
         t = response['message']['content'].strip()
@@ -313,7 +313,7 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
                     {"role": "system", "content": retry_system_prompt},
                     {"role": "user", "content": retry_user_message},
                 ],
-                options={"temperature": 0, "num_ctx": 2048, "num_predict": retry_num_predict},
+                options={"temperature": 0, "num_ctx": 2048, "num_predict": retry_num_predict, "use_mmap": False},
                 keep_alive=-1,
             )
             retry_cleaned = clean_translation_meta(retry_resp['message']['content'].strip())

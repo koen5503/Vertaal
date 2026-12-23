@@ -236,8 +236,27 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("<context>Laten we lezen uit</context>", calls[0]["messages"][1]["content"])
         self.assertEqual(calls[0]["options"]["num_ctx"], 2048)
+        self.assertIs(calls[0]["options"]["use_mmap"], False)
         self.assertNotIn("<context>", calls[1]["messages"][1]["content"])
         self.assertIn("CRITICAL: Previous attempt expanded beyond source text.", calls[1]["messages"][0]["content"])
+        self.assertIs(calls[1]["options"]["use_mmap"], False)
+
+        # Verify warmup_ollama sends use_mmap=False and num_ctx=2048
+        captured_req = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured_req["body"] = json.loads(req.data.decode("utf-8"))
+            resp = MagicMock()
+            resp.status = 200
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            return resp
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            ok = mod.warmup_ollama("gemma3:12b", host="http://127.0.0.1:11434", max_retries=1)
+        self.assertTrue(ok)
+        self.assertEqual(captured_req["body"]["options"]["num_ctx"], 2048)
+        self.assertIs(captured_req["body"]["options"]["use_mmap"], False)
 
     def test_condense_runpod_logs_recognizes_gemma3(self):
         stage, _ = condense_runpod_logs("Loaded gemma3:12b weights into cache")

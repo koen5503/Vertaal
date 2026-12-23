@@ -325,6 +325,7 @@ export PYTHONUNBUFFERED=1
 export OLLAMA_MODELS=/root/.ollama/models
 export OLLAMA_NUM_PARALLEL=3
 export OLLAMA_KEEP_ALIVE=-1
+export OLLAMA_LOAD_TIMEOUT=10m
 export WHISPER_MODEL=/root/models/faster-whisper-large-v3
 
 # Configure CUDA / cuDNN library paths

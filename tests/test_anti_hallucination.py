@@ -270,13 +270,28 @@ class TestAntiHallucination(unittest.TestCase):
         self.assertEqual(filter_anti_hallucination(curr, last_transcript=prev), expected)
 
     def test_rhetorical_parallelism_in_sermon_preserved(self):
-        """Mid-sentence rhetorical parallelism preceded by new content must NOT be truncated."""
+        """Rhetorical parallelism / anaphora in sermons must NOT be truncated."""
         prev = "Maar het is ook een bevrijdende opmerking. Omdat je jezelf niet meer zo in de weg ziet."
         curr = "En omdat je God niet meer zo in de weg zit, maar er gebeurt van alles. Het gaat erover dienen dus dat de wereld niet meer alleen"
         self.assertEqual(filter_anti_hallucination(curr, last_transcript=prev), curr)
 
         curr_short = "En omdat je God niet meer zo in de weg zit"
         self.assertEqual(filter_anti_hallucination(curr_short, last_transcript=prev), curr_short)
+
+        # Opening 4-word anaphora ("Dan is hij jouw ...") must NOT be stripped when not a tail overlap
+        self.assertEqual(
+            filter_anti_hallucination("Dan is hij jouw Redder.", last_transcript="Dan is hij jouw God."),
+            "Dan is hij jouw Redder.",
+        )
+
+        # Parallel clause differing only in one word ("jezelf" vs "God") with 7-word shared ending
+        self.assertEqual(
+            filter_anti_hallucination(
+                "Omdat je God niet meer zo in de weg zit.",
+                last_transcript="Omdat je jezelf niet meer zo in de weg zit.",
+            ),
+            "Omdat je God niet meer zo in de weg zit.",
+        )
 
 
 if __name__ == "__main__":

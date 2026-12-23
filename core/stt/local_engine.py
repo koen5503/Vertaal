@@ -132,8 +132,8 @@ def filter_anti_hallucination(
             print(f"Filtered hallucination (Exact Prompt Leakage): '{text}'")
             return None
 
-        # b) Partial Prompt Leakage (len >= 3 and clean_text in clean_last)
-        if len(words) >= 3 and clean_text in clean_last:
+        # b) Partial Prompt Leakage (len >= 8 and clean_text in clean_last)
+        if len(words) >= 8 and clean_text in clean_last:
             print(f"Filtered hallucination (Partial Prompt Leakage): '{text}'")
             return None
 
@@ -145,7 +145,7 @@ def filter_anti_hallucination(
             (match.size >= 7 and match.b <= 1)
             or (match.size >= 10 and match.b <= 15)
         )
-        is_tail_overlap = (match.size >= 1 and match.b == 0 and match.a + match.size == len(last_words))
+        is_tail_overlap = (match.size >= 2 and match.b == 0 and match.a + match.size == len(last_words))
         is_tail_sub = (match.size >= 2 and match.b <= 2 and match.a + match.size == len(last_words))
 
         if is_large_leak or is_tail_overlap or is_tail_sub:

@@ -277,8 +277,8 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
     source_lang_name = LANG_NAMES.get(source_code, source_code)
     target_lang_name = LANG_NAMES.get(target_code, target_lang)
 
-    system_prompt = build_translation_system_prompt(source_lang_name, target_lang_name)
-    user_message = build_translation_user_message(text, prev_context=prev_context)
+    system_prompt = build_translation_system_prompt(source_lang_name, target_lang_name, prev_context=prev_context)
+    user_message = build_translation_user_message(text)
     num_predict = compute_num_predict(text, target_code)
 
     t_trans_start = time.time()
@@ -302,11 +302,11 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
             )
             retry_num_predict = max(32, int(max(1, len(text.split())) * 2.2) + 12)
             retry_system_prompt = (
-                system_prompt
+                build_translation_system_prompt(source_lang_name, target_lang_name, prev_context="")
                 + "\nCRITICAL: Previous attempt expanded beyond source text. "
                 "Translate ONLY the literal words in <text>. Do NOT quote or add Bible verses."
             )
-            retry_user_message = build_translation_user_message(text, prev_context="")
+            retry_user_message = build_translation_user_message(text)
             retry_resp = await client.chat(
                 model=OLLAMA_MODEL,
                 messages=[

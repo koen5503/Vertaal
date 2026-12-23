@@ -42,13 +42,16 @@ class TestAntiHallucination(unittest.TestCase):
     # b) Partial prompt leakage
     # ------------------------------------------------------------------------
     def test_partial_prompt_leakage_filtered(self):
-        """Text of >= 3 words fully contained in preceding context must be filtered to None."""
-        prev = "Wij gedenken vandaag de schepping en danken God voor alle gaven"
-        curr_substring = "danken God voor"  # 3 words, inside prev
-        self.assertIsNone(filter_anti_hallucination(curr_substring, last_transcript=prev))
+        """Long echoed substrings (>= 8 words) contained in preceding context must be filtered; short 3-7 word sermon repeats are preserved."""
+        prev = "Wij gedenken vandaag de schepping en danken God voor alle gaven die Hij ons geeft"
+        curr_long_echo = "gedenken vandaag de schepping en danken God voor alle gaven"  # 10 words, inside prev
+        self.assertIsNone(filter_anti_hallucination(curr_long_echo, last_transcript=prev))
 
-        curr_head = "Wij gedenken vandaag"  # 3 words
-        self.assertIsNone(filter_anti_hallucination(curr_head, last_transcript=prev))
+        # Short repeated sermon phrases (3-7 words) appearing earlier in prev MUST be preserved
+        curr_short_repeat = "danken God voor alle gaven"  # 5 words
+        self.assertEqual(filter_anti_hallucination(curr_short_repeat, last_transcript=prev), curr_short_repeat)
+        curr_3_words = "Wij gedenken vandaag"
+        self.assertEqual(filter_anti_hallucination(curr_3_words, last_transcript=prev), curr_3_words)
 
     def test_partial_prompt_leakage_short_subphrase_allowed_if_not_exact(self):
         """Short 1-2 words that happen to appear in prior text should not trigger partial prompt filter."""
@@ -72,12 +75,12 @@ class TestAntiHallucination(unittest.TestCase):
         self.assertEqual(result, "en spreekt daarna de zegen uit")
 
     def test_sliding_window_single_word_overlap(self):
-        """Single word overlapping prefix must be stripped."""
-        prev = "Wij zingen een lied van hoop"
-        curr = "hoop en vreugde vervult ons hart"
+        """Single-word boundary overlap (e.g. 'Hij sprak tot God.' -> 'God is groot.') must be preserved."""
+        prev = "Hij sprak tot God."
+        curr = "God is groot."
 
         result = filter_anti_hallucination(curr, last_transcript=prev)
-        self.assertEqual(result, "en vreugde vervult ons hart")
+        self.assertEqual(result, "God is groot.")
 
     def test_sliding_window_100_percent_leak_dropped(self):
         """If 100% of current chunk is an overlapping prefix of previous tail, result is None."""

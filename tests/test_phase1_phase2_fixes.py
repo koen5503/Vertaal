@@ -89,36 +89,36 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         self.assertIn("LEADING & TRAILING FRAGMENTS", prompt)
         self.assertIn("om jou of mij draait.", prompt)
         self.assertIn("CONTEXT USAGE", prompt)
-        self.assertIn("<context>...</context>", prompt)
+        self.assertIn("READ-ONLY BACKGROUND", prompt)
         self.assertIn("GRAMMATICAL ROLES & VOICE", prompt)
         self.assertIn("je God niet meer in de weg zit", prompt)
         self.assertIn("without omissions", prompt)
         self.assertIn("biblical figures (e.g. David, Jesus, Moses, Paul)", prompt)
 
-    def test_build_translation_user_message_formatting_and_trimming(self):
-        # Empty context
-        self.assertEqual(build_translation_user_message("Hallo wereld."), "<text>Hallo wereld.</text>")
-        self.assertEqual(build_translation_user_message("Hallo wereld.", "   "), "<text>Hallo wereld.</text>")
+        # Short context appended to system prompt
+        prompt_ctx = build_translation_system_prompt("Dutch", "English", prev_context="Het gaat er niet om dat het")
+        self.assertIn('READ-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "Het gaat er niet om dat het"', prompt_ctx)
 
-        # Short context
-        msg = build_translation_user_message("om jou of mij draait.", "Het gaat er niet om dat het")
-        self.assertEqual(
-            msg,
-            "<context>Het gaat er niet om dat het</context>\n<text>om jou of mij draait.</text>",
-        )
-
-        # Long context > 180 chars trims cleanly at word boundary
+        # Long context > 180 chars trims cleanly at word boundary in system prompt
         long_ctx = " ".join(f"woord{i}" for i in range(60))
         self.assertGreater(len(long_ctx), 180)
-        msg_long = build_translation_user_message("Amen.", long_ctx)
-        m = re.match(r"^<context>(.*)</context>\n<text>Amen\.</text>$", msg_long, re.DOTALL)
+        prompt_long = build_translation_system_prompt("Dutch", "English", prev_context=long_ctx)
+        m = re.search(r'READ-ONLY BACKGROUND \(previous sentence — DO NOT translate or repeat this in your output\): "(.*)"$', prompt_long)
         self.assertIsNotNone(m)
         ctx_out = m.group(1)
         self.assertLessEqual(len(ctx_out), 180)
         self.assertTrue(ctx_out.endswith("woord59"))
-        # Must start at a whole word (woordXX), not a chopped fragment like "ord35"
         first_token = ctx_out.split()[0]
         self.assertTrue(first_token.startswith("woord"), f"Expected whole word boundary, got '{first_token}'")
+
+    def test_build_translation_user_message_formatting_and_trimming(self):
+        # User message always contains strictly <text>...</text> (context lives in system prompt)
+        self.assertEqual(build_translation_user_message("Hallo wereld."), "<text>Hallo wereld.</text>")
+        self.assertEqual(build_translation_user_message("Hallo wereld.", "   "), "<text>Hallo wereld.</text>")
+        self.assertEqual(
+            build_translation_user_message("om jou of mij draait.", "Het gaat er niet om dat het"),
+            "<text>om jou of mij draait.</text>",
+        )
 
     def test_compute_num_predict_latin_and_non_latin(self):
         # Short Latin
@@ -164,6 +164,14 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         raw_meta = "<text>Over. Note: without more context this could mean several things.</text>"
         self.assertEqual(clean_translation_meta(raw_meta), "Over.")
 
+        # Multi-paragraph legitimate translation is preserved and joined with a space
+        multi_legit = "First sentence here.\n\nSecond sentence continues the thought."
+        self.assertEqual(clean_translation_meta(multi_legit), "First sentence here. Second sentence continues the thought.")
+
+        # Multi-paragraph with trailing disclaimer drops only the disclaimer paragraph
+        multi_with_note = "First sentence here.\n\nNote: This is a literal translation without full context."
+        self.assertEqual(clean_translation_meta(multi_with_note), "First sentence here.")
+
     def test_translator_local_retries_strictly_on_bible_expansion_hallucination(self):
         calls = []
 
@@ -200,12 +208,14 @@ class TestPhase1TranslationQuality(unittest.TestCase):
 
         self.assertEqual(result, "John 3 verse 16.")
         self.assertEqual(len(calls), 2)
-        # First call had context and num_ctx=2048
-        self.assertIn("<context>We lezen samen uit het evangelie.</context>", calls[0]["messages"][1]["content"])
+        # First call had context in system prompt (NOT user message) and num_ctx=2048
+        self.assertIn('READ-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "We lezen samen uit het evangelie."', calls[0]["messages"][0]["content"])
+        self.assertEqual(calls[0]["messages"][1]["content"], "<text>Johannes 3 vers 16.</text>")
         self.assertEqual(calls[0]["options"]["num_ctx"], 2048)
         self.assertEqual(calls[0]["keep_alive"], -1)
-        # Second call dropped context, added CRITICAL reminder, and tightened num_predict
-        self.assertNotIn("<context>", calls[1]["messages"][1]["content"])
+        # Second call dropped context from system prompt, added CRITICAL reminder, and tightened num_predict
+        self.assertNotIn("We lezen samen uit het evangelie.", calls[1]["messages"][0]["content"])
+        self.assertEqual(calls[1]["messages"][1]["content"], "<text>Johannes 3 vers 16.</text>")
         self.assertIn("CRITICAL: Previous attempt expanded beyond source text.", calls[1]["messages"][0]["content"])
         self.assertLess(calls[1]["options"]["num_predict"], calls[0]["options"]["num_predict"])
 
@@ -234,10 +244,12 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         res = asyncio.run(mod.translate_text("Psalm 23.", "en", "nl", prev_context="Laten we lezen uit"))
         self.assertEqual(res, "Psalm 23.")
         self.assertEqual(len(calls), 2)
-        self.assertIn("<context>Laten we lezen uit</context>", calls[0]["messages"][1]["content"])
+        self.assertIn('READ-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "Laten we lezen uit"', calls[0]["messages"][0]["content"])
+        self.assertEqual(calls[0]["messages"][1]["content"], "<text>Psalm 23.</text>")
         self.assertEqual(calls[0]["options"]["num_ctx"], 2048)
         self.assertIs(calls[0]["options"]["use_mmap"], False)
-        self.assertNotIn("<context>", calls[1]["messages"][1]["content"])
+        self.assertNotIn("Laten we lezen uit", calls[1]["messages"][0]["content"])
+        self.assertEqual(calls[1]["messages"][1]["content"], "<text>Psalm 23.</text>")
         self.assertIn("CRITICAL: Previous attempt expanded beyond source text.", calls[1]["messages"][0]["content"])
         self.assertIs(calls[1]["options"]["use_mmap"], False)
 

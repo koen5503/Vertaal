@@ -22,9 +22,28 @@ LANG_NAMES = {
 NON_LATIN_LANGS = {"ru", "uk", "fa", "ar", "zh", "ja", "ko"}
 
 
-def build_translation_system_prompt(source_lang_name: str, target_lang_name: str) -> str:
+def _trim_prev_context(prev_context: str, max_chars: int = 180) -> str:
+    """Trim previous context to at most max_chars, preferring a word boundary."""
+    ctx = (prev_context or "").strip()
+    if len(ctx) > max_chars:
+        if ctx[-(max_chars + 1)].isspace():
+            ctx = ctx[-max_chars:].strip()
+        else:
+            trimmed = ctx[-max_chars:]
+            space_idx = trimmed.find(" ")
+            if space_idx != -1 and space_idx < len(trimmed) - 1:
+                trimmed = trimmed[space_idx + 1:]
+            ctx = trimmed.strip()
+    return ctx
+
+
+def build_translation_system_prompt(
+    source_lang_name: str,
+    target_lang_name: str,
+    prev_context: str = "",
+) -> str:
     """Build strict system prompt for real-time church subtitle translation."""
-    return (
+    prompt = (
         f"You are an automated real-time speech subtitle translation engine for church services.\n"
         f"Translate from {source_lang_name} to {target_lang_name}.\n\n"
         "CORE DIRECTIVES:\n"
@@ -38,30 +57,22 @@ def build_translation_system_prompt(source_lang_name: str, target_lang_name: str
         "3. LEADING & TRAILING FRAGMENTS: Input is live spoken audio and frequently starts OR ends mid-sentence "
         "(e.g. leading continuation like 'om jou of mij draait.' or trailing words like 'over.', 'en.', 'maar.'). "
         "You MUST translate both leading and trailing fragments literally — NEVER drop an opening fragment to form a complete sentence.\n"
-        "4. CONTEXT USAGE: If <context>...</context> is provided, use it ONLY as read-only background to resolve grammar, "
-        "pronouns, and sentence continuations. NEVER translate or repeat anything from <context> in your output.\n"
+        "4. CONTEXT USAGE: If READ-ONLY BACKGROUND is provided below in this system prompt, use it ONLY to resolve grammar, "
+        "pronouns, and sentence continuations. NEVER translate or repeat anything from READ-ONLY BACKGROUND in your output.\n"
         "5. GRAMMATICAL ROLES & VOICE: Preserve exact grammatical roles (subject vs. object — who acts upon whom) "
         "and active vs. passive voice. Never invert agency or turn an active Dutch clause into a passive one that reverses meaning "
         "(e.g., Dutch 'je God niet meer in de weg zit' means 'you are no longer in God's way', NOT 'you are no longer obstructed by God').\n"
         "6. Translate accurately and without omissions. Do not summarize, condense, simplify, or omit proper names, "
         "biblical figures (e.g. David, Jesus, Moses, Paul), locations, numbers, or clauses.\n"
     )
+    ctx = _trim_prev_context(prev_context, max_chars=180)
+    if ctx:
+        prompt += f'\nREAD-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "{ctx}"'
+    return prompt
 
 
 def build_translation_user_message(text: str, prev_context: str = "") -> str:
-    """Format user message with optional trimmed read-only context and <text> wrapper."""
-    ctx = (prev_context or "").strip()
-    if len(ctx) > 180:
-        if ctx[-181].isspace():
-            ctx = ctx[-180:].strip()
-        else:
-            trimmed = ctx[-180:]
-            space_idx = trimmed.find(" ")
-            if space_idx != -1 and space_idx < len(trimmed) - 1:
-                trimmed = trimmed[space_idx + 1:]
-            ctx = trimmed.strip()
-    if ctx:
-        return f"<context>{ctx}</context>\n<text>{text}</text>"
+    """Format user message containing strictly the <text> to translate."""
     return f"<text>{text}</text>"
 
 
@@ -133,9 +144,25 @@ def clean_translation_meta(text: str) -> str:
     cleaned = re.sub(r'(?is)<context>.*?</context>', '', cleaned).strip()
     cleaned = re.sub(r'(?i)</?text>', '', cleaned).strip()
 
-    # If the LLM output a multi-line response with blank line, translation is paragraph 1
+    # If the LLM output multiple paragraphs, keep legitimate translation paragraphs
+    # and stop at the first paragraph that contains meta-commentary or disclaimers.
     if "\n\n" in cleaned:
-        cleaned = cleaned.split("\n\n")[0].strip()
+        paragraphs = [p.strip() for p in re.split(r'\n\s*\n', cleaned) if p.strip()]
+        kept_paragraphs = []
+        for idx, para in enumerate(paragraphs):
+            if idx > 0:
+                is_meta_para = (
+                    bool(re.match(
+                        r'^\s*(?:\(|\[|\*+\s*(?:note|remarque|hinweis|opmerking|примечание|disclaimer|explanation)|note\s*:|disclaimer\s*:)',
+                        para,
+                        re.IGNORECASE,
+                    ))
+                    or any(re.search(pat, para) for pat in META_PATTERNS)
+                )
+                if is_meta_para:
+                    break
+            kept_paragraphs.append(para)
+        cleaned = " ".join(kept_paragraphs).strip()
 
     # Strip introductory markers
     cleaned = re.sub(
@@ -259,8 +286,8 @@ class Translator:
         source_code = (source_lang.split("-")[0] if source_lang else self.source_lang.split("-")[0]).lower()
         source_lang_name = LANG_NAMES.get(source_code, source_code)
 
-        system_prompt = build_translation_system_prompt(source_lang_name, lang_name)
-        user_message = build_translation_user_message(text, prev_context=prev_context)
+        system_prompt = build_translation_system_prompt(source_lang_name, lang_name, prev_context=prev_context)
+        user_message = build_translation_user_message(text)
         num_predict = compute_num_predict(text, lang_code)
 
         try:
@@ -285,11 +312,11 @@ class Translator:
                 )
                 retry_num_predict = max(32, int(max(1, len(text.split())) * 2.2) + 12)
                 retry_system_prompt = (
-                    system_prompt
+                    build_translation_system_prompt(source_lang_name, lang_name, prev_context="")
                     + "\nCRITICAL: Previous attempt expanded beyond source text. "
                     "Translate ONLY the literal words in <text>. Do NOT quote or add Bible verses."
                 )
-                retry_user_message = build_translation_user_message(text, prev_context="")
+                retry_user_message = build_translation_user_message(text)
                 retry_resp = await client.chat(
                     model=self.ollama_model,
                     messages=[

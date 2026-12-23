@@ -146,7 +146,7 @@ def filter_anti_hallucination(
             or (match.size >= 10 and match.b <= 15)
         )
         is_tail_overlap = (match.size >= 2 and match.b == 0 and match.a + match.size == len(last_words))
-        is_tail_sub = (match.size >= 2 and match.b <= 2 and match.a + match.size == len(last_words))
+        is_tail_sub = (match.size >= 4 and match.b <= 2 and match.a + match.size == len(last_words))
 
         if is_large_leak or is_tail_overlap or is_tail_sub:
             orig_words = text.split()

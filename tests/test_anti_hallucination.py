@@ -296,6 +296,15 @@ class TestAntiHallucination(unittest.TestCase):
             "Omdat je God niet meer zo in de weg zit.",
         )
 
+        # Short 2-word tail phrase appearing at idx 2 ("naar hem") must NOT trim opening words
+        self.assertEqual(
+            filter_anti_hallucination(
+                "En luister naar hem en je gaat onderweg op avond.",
+                last_transcript="Wij kijken op naar hem.",
+            ),
+            "En luister naar hem en je gaat onderweg op avond.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

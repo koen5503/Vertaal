@@ -121,7 +121,7 @@ class TestPhase3Fixes(unittest.TestCase):
 
         # Verify required church/biblical terms and Whisper 224-token initial_prompt budget
         required_terms = [
-            "Gabriël", "engel", "Matteüs", "Lucas", "Johannes", "Samuël", "Hanna", "Elisabeth",
+            "Gabriël", "de engel", "Matteüs", "Lucas", "Johannes", "Samuël", "Hanna", "Elisabeth",
             "Heilige Geest", "Messias", "Redder", "barmhartigheid", "begenadigde",
             "biddend", "ondertrouw", "voorwendselen", "machtsmisbruik",
         ]

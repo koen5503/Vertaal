@@ -27,6 +27,7 @@ from core.stt.local_engine import (
     filter_anti_hallucination,
 )
 from core.translation import (
+    _trim_prev_context,
     build_translation_system_prompt,
     build_translation_user_message,
     clean_translation_meta,
@@ -440,7 +441,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     if glossary_text:
                         prompt_parts.append(glossary_text)
                     if last_transcript:
-                        prompt_parts.append(last_transcript)
+                        prompt_parts.append(_trim_prev_context(last_transcript, max_chars=300))
                     if prompt_parts:
                         transcribe_args["initial_prompt"] = " ".join(prompt_parts).strip()
                         

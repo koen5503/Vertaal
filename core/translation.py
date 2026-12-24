@@ -158,6 +158,7 @@ def clean_translation_meta(text: str) -> str:
     # Strip any echoed <context>...</context> blocks and <text>/</text> wrapper tags
     cleaned = re.sub(r'(?is)<context>.*?</context>', '', cleaned).strip()
     cleaned = re.sub(r'(?i)</?text>', '', cleaned).strip()
+    cleaned = re.sub(r'(?i)</(?:t(?:e(?:x(?:t)?)?)?)?\s*$', '', cleaned).strip()
 
     # If the LLM output multiple paragraphs, keep legitimate translation paragraphs
     # and stop at the first paragraph that contains meta-commentary or disclaimers.

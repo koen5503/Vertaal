@@ -61,6 +61,9 @@ class TranscriptionEngine:
         self.min_local_chunk_s = float(os.getenv("MIN_LOCAL_CHUNK_S", "3.5"))
         self.interim_chunk_s = float(os.getenv("INTERIM_CHUNK_S", "5.0"))
         self.max_local_chunk_s = float(os.getenv("MAX_LOCAL_CHUNK_S", "25.0"))
+        self.soft_ceiling_margin_s = float(os.getenv("SOFT_CEILING_MARGIN_S", "2.0"))
+        self.hard_ceiling_grace_s = float(os.getenv("HARD_CEILING_GRACE_S", "1.5"))
+        self.micro_pause_ms = int(os.getenv("MICRO_PAUSE_MS", "90"))
         self.max_silence_flush_ms = int(os.getenv("MAX_SILENCE_FLUSH_MS", "2000"))
         self.silence_heartbeat_sec = float(os.getenv("SILENCE_HEARTBEAT_SEC", "60"))
         self.min_speech_frames = 10

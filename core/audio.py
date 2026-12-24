@@ -9,7 +9,7 @@ import struct
 import threading
 import time
 import wave
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.utils import resource_path
 
@@ -124,6 +124,27 @@ def validate_webrtc_frame(data: bytes, sample_rate: int = SAMPLE_RATE) -> bool:
 
     duration_ms = (num_samples * 1000) / sample_rate
     return duration_ms in valid_durations_ms
+
+
+def evaluate_chunk_ceiling(
+    buffer_duration_s: float,
+    silence_ms: int,
+    max_local_chunk_s: float,
+    soft_margin_s: float = 2.0,
+    hard_grace_s: float = 1.5,
+    micro_pause_ms: int = 90,
+) -> Tuple[bool, bool]:
+    """Return (is_soft_ceiling, is_hard_ceiling) for chunk finalization.
+
+    - Soft ceiling triggers at >= (max_local_chunk_s - soft_margin_s) once a short
+      micro-pause (>= micro_pause_ms, default 90ms = 3 silent VAD frames) is observed.
+    - Hard ceiling (emergency brake) triggers unconditionally at >= (max_local_chunk_s + hard_grace_s).
+    """
+    soft_threshold_s = max(0.0, max_local_chunk_s - max(0.0, soft_margin_s))
+    hard_threshold_s = max_local_chunk_s + max(0.0, hard_grace_s)
+    is_soft_ceiling = (buffer_duration_s >= soft_threshold_s and silence_ms >= micro_pause_ms)
+    is_hard_ceiling = (buffer_duration_s >= hard_threshold_s)
+    return is_soft_ceiling, is_hard_ceiling
 
 
 # ============================================================================

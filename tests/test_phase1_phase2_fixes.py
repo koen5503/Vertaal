@@ -11,6 +11,7 @@ import types
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from core.audio import evaluate_chunk_ceiling
 from core.engine import TranscriptionEngine
 from core.stt.runpod_engine import RunPodSTTEngine, condense_runpod_logs
 from core.translation import (
@@ -217,6 +218,93 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         # Multi-paragraph with trailing disclaimer drops only the disclaimer paragraph
         multi_with_note = "First sentence here.\n\nNote: This is a literal translation without full context."
         self.assertEqual(clean_translation_meta(multi_with_note), "First sentence here.")
+
+    def test_evaluate_chunk_ceiling_soft_and_hard_boundaries(self):
+        """evaluate_chunk_ceiling enforces 23.0s + 90ms soft ceiling and 26.5s hard ceiling."""
+        self.assertEqual(evaluate_chunk_ceiling(22.9, 90, 25.0), (False, False))
+        self.assertEqual(evaluate_chunk_ceiling(23.0, 60, 25.0), (False, False))
+        self.assertEqual(evaluate_chunk_ceiling(23.0, 90, 25.0), (True, False))
+        self.assertEqual(evaluate_chunk_ceiling(25.0, 0, 25.0), (False, False))
+        self.assertEqual(evaluate_chunk_ceiling(26.5, 0, 25.0), (False, True))
+
+    def test_clean_translation_meta_strips_truncated_closing_text_tags(self):
+        """clean_translation_meta strips truncated </text closing tags on EN, RU, and FA outputs."""
+        self.assertEqual(clean_translation_meta("Господь с вами.</text"), "Господь с вами.")
+        self.assertEqual(clean_translation_meta("Господь с вами.</tex"), "Господь с вами.")
+        self.assertEqual(clean_translation_meta("خداوند با شماست </"), "خداوند با شماست")
+        self.assertEqual(clean_translation_meta("خداوند با شماست </te  "), "خداوند با شماست")
+        self.assertEqual(clean_translation_meta("Peace be with you.</t"), "Peace be with you.")
+        self.assertEqual(clean_translation_meta("Peace be with you.</TEXT  "), "Peace be with you.")
+        # Clean text untouched
+        self.assertEqual(clean_translation_meta("Peace be with you."), "Peace be with you.")
+        self.assertEqual(clean_translation_meta("Господь с вами."), "Господь с вами.")
+        self.assertEqual(clean_translation_meta("خداوند با شماست."), "خداوند با شماست.")
+
+    def test_runpod_server_initial_prompt_caps_last_transcript_to_300_chars(self):
+        """runpod_server caps last_transcript in Whisper initial_prompt to <= 300 chars while preserving full glossary."""
+        mod, ws_disconnect_cls = _load_runpod_server_module()
+
+        class FakeSeg:
+            def __init__(self, text):
+                self.text = text
+
+        long_seg_1 = " ".join(f"preekwoord{i}" for i in range(80))
+        self.assertGreater(len(long_seg_1), 900)
+        glossary = "Here Jezus, Gabriël, de engel, Matteüs, Lucas"
+
+        captured_prompts = []
+        outputs = iter([long_seg_1, "Tweede korte zin over de engel en Matteüs."])
+
+        def fake_transcribe(audio_np, **kwargs):
+            captured_prompts.append(kwargs.get("initial_prompt", ""))
+            return [FakeSeg(next(outputs))], MagicMock()
+
+        mod.model.transcribe = MagicMock(side_effect=fake_transcribe)
+        mod.translate_text = AsyncMock(return_value="translated")
+
+        incoming = [
+            {
+                "text": json.dumps({
+                    "action": "config",
+                    "source_lang": "nl",
+                    "target_lang_1": "en",
+                    "target_lang_2": "",
+                    "enable_trans_3": False,
+                    "enable_trans_4": False,
+                    "glossary_text": glossary,
+                    "glossary_phrases": ["Here Jezus", "Gabriël", "de engel", "Matteüs", "Lucas"],
+                })
+            },
+            {"text": json.dumps({"action": "audio_meta", "seg_id": "seg_cap_1", "status": "final"})},
+            {"bytes": b"\x00\x00\x00\x00" * 160},
+            {"text": json.dumps({"action": "audio_meta", "seg_id": "seg_cap_2", "status": "final"})},
+            {"bytes": b"\x00\x00\x00\x00" * 160},
+        ]
+
+        class MockWS:
+            async def accept(self):
+                pass
+
+            async def receive(self):
+                if incoming:
+                    return incoming.pop(0)
+                await asyncio.sleep(0.05)
+                raise ws_disconnect_cls()
+
+            async def send_json(self, payload):
+                pass
+
+        asyncio.run(mod.websocket_endpoint(MockWS()))
+
+        self.assertEqual(len(captured_prompts), 2)
+        self.assertEqual(captured_prompts[0], glossary)
+        second_prompt = captured_prompts[1]
+        self.assertTrue(second_prompt.startswith(glossary + " "))
+        tail_part = second_prompt[len(glossary) + 1:]
+        self.assertLessEqual(len(tail_part), 300)
+        self.assertGreater(len(tail_part), 200)
+        self.assertTrue(tail_part.endswith("preekwoord79"))
+        self.assertTrue(tail_part.split()[0].startswith("preekwoord"))
 
     def test_translator_local_retries_strictly_on_bible_expansion_hallucination(self):
         calls = []

@@ -24,7 +24,7 @@ try:
 except ImportError:
     websockets = None
 
-from core.audio import FRAME_DURATION_MS, SAMPLE_RATE
+from core.audio import FRAME_DURATION_MS, SAMPLE_RATE, evaluate_chunk_ceiling
 from core.stt.base import BaseSTTEngine
 from core.stt.local_engine import filter_anti_hallucination, TAIL_HALLUCINATION_PATTERN
 from core.translation import clean_translation_meta
@@ -1957,15 +1957,29 @@ class RunPodSTTEngine(BaseSTTEngine):
 
                         is_natural_pause = (silence_ms >= self.engine.silence_threshold_ms and buffer_duration_s >= self.engine.min_local_chunk_s)
                         is_force_flush = (silence_ms >= self.engine.max_silence_flush_ms)
-                        is_hard_ceiling = (buffer_duration_s >= self.engine.max_local_chunk_s)
+                        _soft_margin = getattr(self.engine, "soft_ceiling_margin_s", 2.0)
+                        soft_margin_s = float(_soft_margin) if isinstance(_soft_margin, (int, float)) and not isinstance(_soft_margin, bool) else 2.0
+                        _hard_grace = getattr(self.engine, "hard_ceiling_grace_s", 1.5)
+                        hard_grace_s = float(_hard_grace) if isinstance(_hard_grace, (int, float)) and not isinstance(_hard_grace, bool) else 1.5
+                        _micro_pause = getattr(self.engine, "micro_pause_ms", 90)
+                        micro_pause_ms = int(_micro_pause) if isinstance(_micro_pause, (int, float)) and not isinstance(_micro_pause, bool) else 90
+                        is_soft_ceiling, is_hard_ceiling = evaluate_chunk_ceiling(
+                            buffer_duration_s,
+                            silence_ms,
+                            self.engine.max_local_chunk_s,
+                            soft_margin_s=soft_margin_s,
+                            hard_grace_s=hard_grace_s,
+                            micro_pause_ms=micro_pause_ms,
+                        )
                         is_interim_interval = (
                             (buffer_duration_s - self.last_interim_s >= self.engine.interim_chunk_s)
                             and not is_natural_pause
+                            and not is_soft_ceiling
                             and not is_hard_ceiling
                         )
 
-                        # --- Finalization Trigger (Natural Pause, Max Silence Flush, or Hard Ceiling) ---
-                        if (is_natural_pause or is_force_flush or is_hard_ceiling) and self.speech_frames > 0:
+                        # --- Finalization Trigger (Natural Pause, Max Silence Flush, Soft Ceiling, or Hard Ceiling) ---
+                        if (is_natural_pause or is_force_flush or is_soft_ceiling or is_hard_ceiling) and self.speech_frames > 0:
                             if is_force_flush and self.speech_frames < 3:
                                 self.audio_buffer = bytearray()
                                 self.speech_frames = 0
@@ -1975,7 +1989,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                                 self.is_current_interim = False
                                 continue
 
-                            met_speech_req = self.speech_frames >= getattr(self.engine, 'min_speech_frames', self.min_speech_frames) or ((is_force_flush or is_hard_ceiling) and self.speech_frames >= 3)
+                            met_speech_req = self.speech_frames >= getattr(self.engine, 'min_speech_frames', self.min_speech_frames) or ((is_force_flush or is_soft_ceiling or is_hard_ceiling) and self.speech_frames >= 3)
                             if not met_speech_req:
                                 continue
 
@@ -1986,7 +2000,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                             self.pending_seg_id = seg_id
                             self.pending_status = "final"
                             self.is_current_interim = False
-                            reason = "hard_ceiling" if is_hard_ceiling else ("force_flush" if is_force_flush else f"pause_{silence_ms}ms")
+                            reason = "hard_ceiling" if is_hard_ceiling else (f"soft_ceiling_pause_{silence_ms}ms" if is_soft_ceiling else ("force_flush" if is_force_flush else f"pause_{silence_ms}ms"))
                             print(f"[RunPod] Finalizing {seg_id} ({reason}, dur={buffer_duration_s:.1f}s, speech={self.speech_frames}f)...")
 
                             self.segment_sent_time[seg_id] = time.time()

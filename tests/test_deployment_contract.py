@@ -788,7 +788,7 @@ class TestDeploymentContract(unittest.TestCase):
         self.assertIn("filter_anti_hallucination", server_src)
 
     def test_warmup_ollama_timeout_and_retry(self):
-        """Verify warmup_ollama has timeout >= 240s, retries on transient errors, and logs gracefully."""
+        """Verify warmup_ollama has timeout >= 1000s, retries on transient errors, and logs gracefully."""
         runpod_path = os.path.join(self.project_root, "runpod_server.py")
         with open(runpod_path, "r", encoding="utf-8") as f:
             server_src = f.read()
@@ -798,7 +798,7 @@ class TestDeploymentContract(unittest.TestCase):
         match = re.search(r"urllib\.request\.urlopen\(req,\s*timeout=(\d+)\)", server_src)
         self.assertIsNotNone(match, "urlopen in runpod_server.py must specify timeout")
         timeout_val = int(match.group(1))
-        self.assertGreaterEqual(timeout_val, 240, f"warmup_ollama timeout must be >= 240s, found {timeout_val}")
+        self.assertGreaterEqual(timeout_val, 1000, f"warmup_ollama timeout must be >= 1000s, found {timeout_val}")
 
         # Dynamic simulation of retry and fallback
         import json

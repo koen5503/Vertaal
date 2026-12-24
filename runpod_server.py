@@ -147,7 +147,7 @@ def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_ret
                 headers={"Content-Type": "application/json"},
                 method="POST"
             )
-            with urllib.request.urlopen(req, timeout=300) as resp:
+            with urllib.request.urlopen(req, timeout=1000) as resp:
                 if resp.status == 200:
                     logging.info(f"[Ollama Init] Ollama {model_name} pre-warmed in GPU VRAM in {time.time() - t0:.2f}s!")
                     return True
@@ -165,7 +165,7 @@ else:
     logging.warning("[Ollama Init] Proceeding with lazy single-flight warmup on first translation request.")
 
 # Global Client for Ollama
-client = ollama.AsyncClient(host=OLLAMA_URL, timeout=300.0)
+client = ollama.AsyncClient(host=OLLAMA_URL, timeout=1000.0)
 
 _ollama_load_lock: Optional[asyncio.Lock] = None
 _ollama_load_lock_loop: Optional[asyncio.AbstractEventLoop] = None

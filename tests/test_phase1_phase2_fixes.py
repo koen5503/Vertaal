@@ -751,13 +751,13 @@ class TestPhase2RuntimeAndUIBugs(unittest.TestCase):
         asyncio.run(run_test())
 
     def test_ollama_single_flight_warmup_timeout_and_health(self):
-        """runpod_server uses 300s AsyncClient timeout, single-flight lazy warmup, and reports ollama_ready in /health."""
+        """runpod_server uses 1000s AsyncClient timeout, single-flight lazy warmup, and reports ollama_ready in /health."""
         import time as _time
 
         mod, _ = _load_runpod_server_module()
 
-        # 1. Verify AsyncClient initialized with timeout=300.0
-        mod.ollama.AsyncClient.assert_called_once_with(host=mod.OLLAMA_URL, timeout=300.0)
+        # 1. Verify AsyncClient initialized with timeout=1000.0
+        mod.ollama.AsyncClient.assert_called_once_with(host=mod.OLLAMA_URL, timeout=1000.0)
 
         # 2. Verify /health includes ollama_ready
         self.assertTrue(mod.ollama_ready)

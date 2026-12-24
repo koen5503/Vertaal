@@ -750,6 +750,69 @@ class TestPhase2RuntimeAndUIBugs(unittest.TestCase):
 
         asyncio.run(run_test())
 
+    def test_ollama_single_flight_warmup_timeout_and_health(self):
+        """runpod_server uses 300s AsyncClient timeout, single-flight lazy warmup, and reports ollama_ready in /health."""
+        import time as _time
+
+        mod, _ = _load_runpod_server_module()
+
+        # 1. Verify AsyncClient initialized with timeout=300.0
+        mod.ollama.AsyncClient.assert_called_once_with(host=mod.OLLAMA_URL, timeout=300.0)
+
+        # 2. Verify /health includes ollama_ready
+        self.assertTrue(mod.ollama_ready)
+        self.assertEqual(
+            mod.health_check(),
+            {"status": "ok", "whisper_ready": True, "ollama_ready": True},
+        )
+
+        # 3. Simulate failed initial warmup and 3 concurrent translate_text calls (en, ru, fa)
+        mod.ollama_ready = False
+        self.assertEqual(
+            mod.health_check(),
+            {"status": "ok", "whisper_ready": True, "ollama_ready": False},
+        )
+
+        warmup_calls = []
+
+        def fake_warmup(model_name, host="http://127.0.0.1:11434", max_retries=2):
+            warmup_calls.append((model_name, host, max_retries))
+            _time.sleep(0.05)
+            return True
+
+        async def fake_chat(model, messages, options=None, keep_alive=None):
+            sys_prompt = messages[0]["content"]
+            if "Translate from Dutch to English." in sys_prompt:
+                return {"message": {"content": "Grace and peace."}}
+            if "Translate from Dutch to Russian." in sys_prompt:
+                return {"message": {"content": "Благодать и мир."}}
+            if "Translate from Dutch to Farsi." in sys_prompt:
+                return {"message": {"content": "فیض و سلامتی."}}
+            return {"message": {"content": "Translated."}}
+
+        mod.client = MagicMock()
+        mod.client.chat = fake_chat
+
+        async def run_concurrent():
+            with patch.object(mod, "warmup_ollama", side_effect=fake_warmup):
+                return await asyncio.gather(
+                    mod.translate_text("Genade en vrede.", "en", "nl"),
+                    mod.translate_text("Genade en vrede.", "ru", "nl"),
+                    mod.translate_text("Genade en vrede.", "fa", "nl"),
+                )
+
+        res_en, res_ru, res_fa = asyncio.run(run_concurrent())
+
+        self.assertEqual(len(warmup_calls), 1, f"Expected single-flight warmup_ollama call, got {len(warmup_calls)}")
+        self.assertTrue(mod.ollama_ready)
+        self.assertEqual(
+            mod.health_check(),
+            {"status": "ok", "whisper_ready": True, "ollama_ready": True},
+        )
+        self.assertEqual(res_en, "Grace and peace.")
+        self.assertEqual(res_ru, "Благодать и мир.")
+        self.assertEqual(res_fa, "فیض و سلامتی.")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -807,7 +807,9 @@ class TestDeploymentContract(unittest.TestCase):
         from unittest.mock import MagicMock, patch
 
         warmup_start = server_src.find("def warmup_ollama")
-        warmup_end = server_src.find("warmup_ollama(OLLAMA_MODEL", warmup_start)
+        warmup_end = server_src.find("ollama_ready = warmup_ollama(OLLAMA_MODEL", warmup_start)
+        if warmup_end == -1:
+            warmup_end = server_src.find("warmup_ollama(OLLAMA_MODEL", warmup_start)
         warmup_code = server_src[warmup_start:warmup_end]
 
         namespace = {"urllib": __import__("urllib.request"), "json": json, "logging": logging, "time": time}
@@ -853,7 +855,7 @@ class TestDeploymentContract(unittest.TestCase):
         self.assertIn("await asyncio.wait_for(asyncio.shield(prev_task), timeout=3.0)", server_src)
 
         # Contract check: translate_text error logging and raw text fallback
-        self.assertIn('logging.error(f"[Ollama] Translation Error ({source_code}->{target_code}): {e}")', server_src)
+        self.assertIn('logging.error(f"[Ollama] Translation Error ({source_code}->{target_code}): {type(e).__name__}: {e}")', server_src)
         self.assertIn("return text", server_src)
 
         # Contract check: reference counted busy tracking and suppression logic

@@ -158,11 +158,35 @@ def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_ret
     logging.error(f"[Ollama Init] Warning: Ollama {model_name} could not be pre-warmed within timeout.")
     return False
 
-warmup_ollama(OLLAMA_MODEL, OLLAMA_URL)
-logging.info("Ollama model initialized and ready.")
+ollama_ready = warmup_ollama(OLLAMA_MODEL, OLLAMA_URL)
+if ollama_ready:
+    logging.info("Ollama model initialized and ready.")
+else:
+    logging.warning("[Ollama Init] Proceeding with lazy single-flight warmup on first translation request.")
 
 # Global Client for Ollama
-client = ollama.AsyncClient(host=OLLAMA_URL, timeout=120.0)
+client = ollama.AsyncClient(host=OLLAMA_URL, timeout=300.0)
+
+_ollama_load_lock: Optional[asyncio.Lock] = None
+_ollama_load_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+async def ensure_ollama_ready() -> bool:
+    """Ensure Ollama model is loaded into VRAM using a single-flight lock so concurrent chains do not abort each other."""
+    global ollama_ready, _ollama_load_lock, _ollama_load_lock_loop
+    if ollama_ready:
+        return True
+    loop = asyncio.get_running_loop()
+    if _ollama_load_lock is None or _ollama_load_lock_loop is not loop:
+        _ollama_load_lock = asyncio.Lock()
+        _ollama_load_lock_loop = loop
+    async with _ollama_load_lock:
+        if ollama_ready:
+            return True
+        ok = await loop.run_in_executor(None, warmup_ollama, OLLAMA_MODEL, OLLAMA_URL, 1)
+        if ok:
+            ollama_ready = True
+            logging.info("Ollama model initialized and ready.")
+        return ollama_ready
 
 # --- Automatic Shutdown Timer (Activity-Based) ---
 # Default to 90 minutes (5400 seconds) to prevent runaway costs
@@ -179,7 +203,7 @@ def reset_session_timer(reason: str = "activity"):
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "whisper_ready": True}
+    return {"status": "ok", "whisper_ready": True, "ollama_ready": ollama_ready}
 
 @app.get("/reset_timer")
 @app.post("/reset_timer")
@@ -285,6 +309,9 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
 
     t_trans_start = time.time()
     try:
+        global ollama_ready
+        if not ollama_ready:
+            await ensure_ollama_ready()
         response = await client.chat(
             model=OLLAMA_MODEL,
             messages=[
@@ -294,6 +321,7 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
             options={"temperature": 0, "num_ctx": 2048, "num_predict": num_predict, "use_mmap": False},
             keep_alive=-1,
         )
+        ollama_ready = True
         t = response['message']['content'].strip()
         cleaned = clean_translation_meta(t)
 
@@ -326,7 +354,7 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
         logging.info(f"[Ollama] Translated ({source_code}->{target_code}) in {trans_elapsed:.3f}s: '{cleaned}'")
         return cleaned
     except Exception as e:
-        logging.error(f"[Ollama] Translation Error ({source_code}->{target_code}): {e}")
+        logging.error(f"[Ollama] Translation Error ({source_code}->{target_code}): {type(e).__name__}: {e}")
         return text
 
 

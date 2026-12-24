@@ -273,9 +273,17 @@ class TranscriptionEngine:
 
     # --- Translation Dispatch ---
 
-    async def translate_text_async(self, text: str, target_lang: str, source_lang: Optional[str] = None) -> str:
+    async def translate_text_async(
+        self,
+        text: str,
+        target_lang: str,
+        source_lang: Optional[str] = None,
+        prev_context: str = "",
+    ) -> str:
         """Translate text using configured translation backend."""
-        return await self.translator.translate_text_async(text, target_lang, source_lang=source_lang)
+        return await self.translator.translate_text_async(
+            text, target_lang, source_lang=source_lang, prev_context=prev_context
+        )
 
     async def handle_translation(
         self,
@@ -286,6 +294,7 @@ class TranscriptionEngine:
         chain_to: Optional[List[tuple]] = None,
         source_override: Optional[str] = None,
         is_interim: bool = False,
+        prev_context: str = "",
     ) -> None:
         """Background task to translate text and broadcast to UI."""
         if not text:
@@ -311,7 +320,12 @@ class TranscriptionEngine:
             self.active_translation_meta[col_key] = (seg_id, is_interim)
 
         try:
-            translated = await self.translate_text_async(text, target_lang, source_lang=source_override)
+            if prev_context:
+                translated = await self.translate_text_async(
+                    text, target_lang, source_lang=source_override, prev_context=prev_context
+                )
+            else:
+                translated = await self.translate_text_async(text, target_lang, source_lang=source_override)
             msg = {
                 "action": "update_translation",
                 "id": seg_id,
@@ -331,6 +345,7 @@ class TranscriptionEngine:
                             c_key,
                             source_override=target_lang,
                             is_interim=False,
+                            prev_context="",
                         )
                     )
         except asyncio.CancelledError:

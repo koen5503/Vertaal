@@ -15,6 +15,7 @@ from core.engine import TranscriptionEngine
 from core.stt.runpod_engine import RunPodSTTEngine, condense_runpod_logs
 from core.translation import (
     Translator,
+    _trim_prev_context,
     build_translation_system_prompt,
     build_translation_user_message,
     clean_translation_meta,
@@ -93,23 +94,68 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         self.assertIn("GRAMMATICAL ROLES & VOICE", prompt)
         self.assertIn("je God niet meer in de weg zit", prompt)
         self.assertIn("without omissions", prompt)
+        self.assertIn("omit proper names", prompt)
         self.assertIn("biblical figures (e.g. David, Jesus, Moses, Paul)", prompt)
+
+        # No "literally" or "literal" anywhere in the system prompt
+        self.assertNotIn("literally", prompt.lower())
+        self.assertNotIn("literal", prompt.lower())
+
+        # New directives: idiomatic target language, Dutch V2 inversion & declarative-vs-question guard,
+        # consistent church register, and standard biblical terminology & names
+        self.assertIn("De Heer wil ik dienen", prompt)
+        self.assertIn("Zal zij bij het kruis staan", prompt)
+        self.assertIn("Is er een kleine, jonge, kwetsbare dame", prompt)
+        self.assertIn("NATURAL IDIOMATIC TARGET LANGUAGE", prompt)
+        self.assertIn("huisje, boompje, beestje", prompt)
+        self.assertIn("CONSISTENT CHURCH REGISTER", prompt)
+        self.assertIn("вы", prompt)
+        self.assertIn("ваш", prompt)
+        self.assertIn("ты", prompt)
+        self.assertIn("شما", prompt)
+        self.assertIn("تو", prompt)
+        self.assertIn("STANDARD BIBLICAL TERMINOLOGY & NAMES", prompt)
+        for term in ("Mary", "Gabriel", "Congregation", "Мария", "Гавриил", "служение", "مریم", "جبرئیل", "محصول"):
+            self.assertIn(term, prompt, f"Expected biblical/church term '{term}' in system prompt")
 
         # Short context appended to system prompt
         prompt_ctx = build_translation_system_prompt("Dutch", "English", prev_context="Het gaat er niet om dat het")
-        self.assertIn('READ-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "Het gaat er niet om dat het"', prompt_ctx)
+        self.assertIn('READ-ONLY BACKGROUND (previous context — DO NOT translate or repeat this in your output): "Het gaat er niet om dat het"', prompt_ctx)
+        self.assertNotIn("literal", prompt_ctx.lower())
 
-        # Long context > 180 chars trims cleanly at word boundary in system prompt
-        long_ctx = " ".join(f"woord{i}" for i in range(60))
-        self.assertGreater(len(long_ctx), 180)
+        # Long context > 380 chars trims cleanly at word boundary in system prompt
+        long_ctx = " ".join(f"woord{i}" for i in range(100))
+        self.assertGreater(len(long_ctx), 380)
         prompt_long = build_translation_system_prompt("Dutch", "English", prev_context=long_ctx)
-        m = re.search(r'READ-ONLY BACKGROUND \(previous sentence — DO NOT translate or repeat this in your output\): "(.*)"$', prompt_long)
+        m = re.search(r'READ-ONLY BACKGROUND \(previous context — DO NOT translate or repeat this in your output\): "(.*)"$', prompt_long)
         self.assertIsNotNone(m)
         ctx_out = m.group(1)
-        self.assertLessEqual(len(ctx_out), 180)
-        self.assertTrue(ctx_out.endswith("woord59"))
+        self.assertLessEqual(len(ctx_out), 380)
+        self.assertGreater(len(ctx_out), 300)
+        self.assertTrue(ctx_out.endswith("woord99"))
         first_token = ctx_out.split()[0]
         self.assertTrue(first_token.startswith("woord"), f"Expected whole word boundary, got '{first_token}'")
+
+    def test_trim_prev_context_default_380_word_boundary(self):
+        """_trim_prev_context trims cleanly at word boundaries using default max_chars=380."""
+        short = "Korte vorige zin."
+        self.assertEqual(_trim_prev_context(short), short)
+
+        long_ctx = " ".join(f"segment{i}" for i in range(80))
+        self.assertGreater(len(long_ctx), 380)
+        trimmed = _trim_prev_context(long_ctx)
+        self.assertLessEqual(len(trimmed), 380)
+        self.assertGreater(len(trimmed), 300)
+        self.assertTrue(trimmed.endswith("segment79"))
+        self.assertTrue(trimmed.split()[0].startswith("segment"))
+
+    def test_no_literal_in_retry_prompts(self):
+        """Neither 'literally' nor 'literal' appears in retry prompts of core/translation.py or runpod_server.py."""
+        for path in ("core/translation.py", "runpod_server.py"):
+            with open(path, "r", encoding="utf-8") as f:
+                src = f.read()
+            self.assertIn("Translate ONLY the spoken content in <text>.", src, f"{path} missing updated retry prompt")
+            self.assertNotIn("Translate ONLY the literal words in <text>.", src, f"{path} still has 'literal' retry prompt")
 
     def test_build_translation_user_message_formatting_and_trimming(self):
         # User message always contains strictly <text>...</text> (context lives in system prompt)
@@ -209,7 +255,7 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         self.assertEqual(result, "John 3 verse 16.")
         self.assertEqual(len(calls), 2)
         # First call had context in system prompt (NOT user message) and num_ctx=2048
-        self.assertIn('READ-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "We lezen samen uit het evangelie."', calls[0]["messages"][0]["content"])
+        self.assertIn('READ-ONLY BACKGROUND (previous context — DO NOT translate or repeat this in your output): "We lezen samen uit het evangelie."', calls[0]["messages"][0]["content"])
         self.assertEqual(calls[0]["messages"][1]["content"], "<text>Johannes 3 vers 16.</text>")
         self.assertEqual(calls[0]["options"]["num_ctx"], 2048)
         self.assertEqual(calls[0]["keep_alive"], -1)
@@ -217,6 +263,7 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         self.assertNotIn("We lezen samen uit het evangelie.", calls[1]["messages"][0]["content"])
         self.assertEqual(calls[1]["messages"][1]["content"], "<text>Johannes 3 vers 16.</text>")
         self.assertIn("CRITICAL: Previous attempt expanded beyond source text.", calls[1]["messages"][0]["content"])
+        self.assertNotIn("literal", calls[1]["messages"][0]["content"].lower())
         self.assertLess(calls[1]["options"]["num_predict"], calls[0]["options"]["num_predict"])
 
     def test_runpod_server_translate_text_retry_and_defaults(self):
@@ -244,13 +291,14 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         res = asyncio.run(mod.translate_text("Psalm 23.", "en", "nl", prev_context="Laten we lezen uit"))
         self.assertEqual(res, "Psalm 23.")
         self.assertEqual(len(calls), 2)
-        self.assertIn('READ-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "Laten we lezen uit"', calls[0]["messages"][0]["content"])
+        self.assertIn('READ-ONLY BACKGROUND (previous context — DO NOT translate or repeat this in your output): "Laten we lezen uit"', calls[0]["messages"][0]["content"])
         self.assertEqual(calls[0]["messages"][1]["content"], "<text>Psalm 23.</text>")
         self.assertEqual(calls[0]["options"]["num_ctx"], 2048)
         self.assertIs(calls[0]["options"]["use_mmap"], False)
         self.assertNotIn("Laten we lezen uit", calls[1]["messages"][0]["content"])
         self.assertEqual(calls[1]["messages"][1]["content"], "<text>Psalm 23.</text>")
         self.assertIn("CRITICAL: Previous attempt expanded beyond source text.", calls[1]["messages"][0]["content"])
+        self.assertNotIn("literal", calls[1]["messages"][0]["content"].lower())
         self.assertIs(calls[1]["options"]["use_mmap"], False)
 
         # Verify warmup_ollama sends use_mmap=False and num_ctx=2048
@@ -273,6 +321,79 @@ class TestPhase1TranslationQuality(unittest.TestCase):
     def test_condense_runpod_logs_recognizes_gemma3(self):
         stage, _ = condense_runpod_logs("Loaded gemma3:12b weights into cache")
         self.assertEqual(stage, "AI-modellen laden in GPU VRAM (large-v3 / aya-expanse)")
+
+    def test_runpod_server_rolling_3_segment_prev_context(self):
+        """websocket_endpoint passes a rolling 3-segment prev_ctx across 5 final segments, rolling out seg 1 on seg 5."""
+        mod, ws_disconnect_cls = _load_runpod_server_module()
+
+        class FakeSeg:
+            def __init__(self, text):
+                self.text = text
+
+        seg_texts = [
+            "Segment een begint.",
+            "Segment twee gaat door.",
+            "Segment drie vervolgt.",
+            "Segment vier sluit aan.",
+            "Segment vijf komt daarna.",
+        ]
+        transcripts = iter(seg_texts)
+        mod.model.transcribe = MagicMock(side_effect=lambda audio_np, **kw: ([FakeSeg(next(transcripts))], MagicMock()))
+
+        translate_calls = []
+
+        async def fake_translate(text, target_lang, source_lang, prev_context=""):
+            translate_calls.append((text, target_lang, source_lang, prev_context))
+            return f"[{target_lang}:{text}]"
+
+        mod.translate_text = fake_translate
+
+        incoming = [
+            {"text": json.dumps({
+                "action": "config",
+                "source_lang": "nl",
+                "target_lang_1": "en",
+                "target_lang_2": "",
+                "target_lang_3": "",
+                "target_lang_4": "nl",
+                "enable_trans_3": False,
+                "enable_trans_4": True,
+                "back_trans_source": "trans1",
+            })},
+        ]
+        for idx in range(1, 6):
+            incoming.append({"text": json.dumps({"action": "audio_meta", "seg_id": f"seg_{idx}", "status": "final"})})
+            incoming.append({"bytes": (b"\x00\x00\x00\x00" * 160)})
+
+        class MockWebSocket:
+            async def accept(self):
+                pass
+
+            async def receive(self):
+                if incoming:
+                    return incoming.pop(0)
+                await asyncio.sleep(0.08)
+                raise ws_disconnect_cls()
+
+            async def send_json(self, payload):
+                pass
+
+        asyncio.run(mod.websocket_endpoint(MockWebSocket()))
+
+        en_calls = [c for c in translate_calls if c[1] == "en"]
+        back_calls = [c for c in translate_calls if c[1] == "nl"]
+        self.assertEqual(len(en_calls), 5)
+        self.assertEqual(en_calls[0][3], "")
+        self.assertEqual(en_calls[1][3], "Segment een begint.")
+        self.assertEqual(en_calls[2][3], "Segment een begint. Segment twee gaat door.")
+        self.assertEqual(en_calls[3][3], "Segment een begint. Segment twee gaat door. Segment drie vervolgt.")
+        # On segment 5, segment 1 must have rolled out of deque(maxlen=3)
+        self.assertEqual(en_calls[4][3], "Segment twee gaat door. Segment drie vervolgt. Segment vier sluit aan.")
+        self.assertNotIn("Segment een begint.", en_calls[4][3])
+
+        self.assertEqual(len(back_calls), 5)
+        for bc in back_calls:
+            self.assertEqual(bc[3], "", "Back-translations must always receive empty prev_context")
 
 
 class TestPhase2RuntimeAndUIBugs(unittest.TestCase):

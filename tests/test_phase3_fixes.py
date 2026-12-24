@@ -119,6 +119,18 @@ class TestPhase3Fixes(unittest.TestCase):
         lowered = [e.lower() for e in entries]
         self.assertEqual(len(lowered), len(set(lowered)), f"Duplicate entries found in SpGlos.txt: {entries}")
 
+        # Verify required church/biblical terms and Whisper 224-token initial_prompt budget
+        required_terms = [
+            "Gabriël", "engel", "Matteüs", "Lucas", "Johannes", "Samuël", "Hanna", "Elisabeth",
+            "Heilige Geest", "Messias", "Redder", "barmhartigheid", "begenadigde",
+            "biddend", "ondertrouw", "voorwendselen", "machtsmisbruik",
+        ]
+        for term in required_terms:
+            self.assertIn(term, entries, f"Required term '{term}' missing from SpGlos.txt")
+        self.assertLessEqual(len(raw), 450, f"SpGlos.txt too long ({len(raw)} chars > 450)")
+        est_tokens = len(raw.split()) * 2
+        self.assertLessEqual(est_tokens, 150, f"SpGlos.txt estimated tokens too high ({est_tokens} > 150)")
+
         # Verify runpod_server combines glossary_text + last_transcript and filters isolated glossary hallucinations
         mod, ws_disconnect_cls = _load_runpod_server_for_phase3()
 

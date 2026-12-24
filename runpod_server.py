@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 import difflib
 import glob
 import json
@@ -304,7 +305,7 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
             retry_system_prompt = (
                 build_translation_system_prompt(source_lang_name, target_lang_name, prev_context="")
                 + "\nCRITICAL: Previous attempt expanded beyond source text. "
-                "Translate ONLY the literal words in <text>. Do NOT quote or add Bible verses."
+                "Translate ONLY the spoken content in <text>. Do NOT quote or add Bible verses."
             )
             retry_user_message = build_translation_user_message(text)
             retry_resp = await client.chat(
@@ -336,6 +337,7 @@ async def websocket_endpoint(websocket: WebSocket):
     
     # Track prompt context for sliding window
     last_transcript = ""
+    recent_final_segments: deque = deque(maxlen=3)
     current_seg_id = None
     current_status = "final"
     current_sample_width = 4
@@ -466,9 +468,10 @@ async def websocket_endpoint(websocket: WebSocket):
                     if not text:
                         continue
                         
-                    prev_ctx = last_transcript
+                    prev_ctx = " ".join(recent_final_segments).strip()
                     last_processed_seg_id = seg_id
                     if status == "final":
+                        recent_final_segments.append(text)
                         last_transcript = text[-1200:]
                         current_seg_id = None
                         current_status = "final"

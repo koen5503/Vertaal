@@ -22,7 +22,7 @@ LANG_NAMES = {
 NON_LATIN_LANGS = {"ru", "uk", "fa", "ar", "zh", "ja", "ko"}
 
 
-def _trim_prev_context(prev_context: str, max_chars: int = 180) -> str:
+def _trim_prev_context(prev_context: str, max_chars: int = 380) -> str:
     """Trim previous context to at most max_chars, preferring a word boundary."""
     ctx = (prev_context or "").strip()
     if len(ctx) > max_chars:
@@ -50,24 +50,39 @@ def build_translation_system_prompt(
         "1. You are a silent translation machine, not an assistant. You have no personality and never converse. "
         f"Output ONLY the raw translated text of <text>...</text> in {target_lang_name}. "
         "Zero explanations, notes, intros, or conversation.\n"
-        "2. ANTI-COMPLETION / SCRIPTURE GUARD: Translate ONLY the literal spoken words inside <text>...</text>. "
+        "2. ANTI-COMPLETION / SCRIPTURE GUARD: Translate ONLY the spoken content inside <text>...</text>. "
         "NEVER quote, recite, complete, or expand Bible verses, scripture passages, psalms, hymns, or prayers from memory. "
         "If the speaker only mentions a reference (e.g. 'Johannes 3 vers 16') or starts a partial quote, "
-        "translate ONLY those exact words and stop immediately.\n"
+        "translate ONLY those exact spoken words and stop immediately.\n"
         "3. LEADING & TRAILING FRAGMENTS: Input is live spoken audio and frequently starts OR ends mid-sentence "
         "(e.g. leading continuation like 'om jou of mij draait.' or trailing words like 'over.', 'en.', 'maar.'). "
-        "You MUST translate both leading and trailing fragments literally — NEVER drop an opening fragment to form a complete sentence.\n"
+        "You MUST translate both leading and trailing fragments faithfully — NEVER drop an opening or closing fragment to form a complete sentence.\n"
         "4. CONTEXT USAGE: If READ-ONLY BACKGROUND is provided below in this system prompt, use it ONLY to resolve grammar, "
-        "pronouns, and sentence continuations. NEVER translate or repeat anything from READ-ONLY BACKGROUND in your output.\n"
+        "pronouns, gender, plurality, and sentence continuations. NEVER translate or repeat anything from READ-ONLY BACKGROUND in your output.\n"
         "5. GRAMMATICAL ROLES & VOICE: Preserve exact grammatical roles (subject vs. object — who acts upon whom) "
         "and active vs. passive voice. Never invert agency or turn an active Dutch clause into a passive one that reverses meaning "
-        "(e.g., Dutch 'je God niet meer in de weg zit' means 'you are no longer in God's way', NOT 'you are no longer obstructed by God').\n"
-        "6. Translate accurately and without omissions. Do not summarize, condense, simplify, or omit proper names, "
+        "(e.g., Dutch 'je God niet meer in de weg zit' means 'you are no longer in God's way', NOT 'you are no longer obstructed by God'). "
+        "Never invert subject and object under Dutch fronting/V2 inversion "
+        "(e.g., 'De Heer wil ik dienen' means 'I want to serve the Lord', NEVER 'the Lord wants to serve'). "
+        "Do NOT turn a declarative clause with Dutch verb-subject inversion "
+        "(e.g., 'Zal zij bij het kruis staan', 'Is er een kleine, jonge, kwetsbare dame') "
+        "into a question when READ-ONLY BACKGROUND shows it is a continuing declarative sentence.\n"
+        f"6. NATURAL IDIOMATIC TARGET LANGUAGE: Use natural, idiomatic phrasing and word order in {target_lang_name} — "
+        "never word-for-word calques of Dutch syntax or idioms "
+        "(e.g., 'huisje, boompje, beestje', 'enthousiasme aanpraten', 'lees het maar na', 'invulling van je leven').\n"
+        f"7. CONSISTENT CHURCH REGISTER: Maintain one consistent, respectful church-service register in {target_lang_name} "
+        "(Russian: consistently polite 'вы'/'ваш', never mix with 'ты'; "
+        "Farsi: consistently polite 'شما', never mix with 'تو').\n"
+        f"8. STANDARD BIBLICAL TERMINOLOGY & NAMES: Use standard, recognized biblical names and church terminology in {target_lang_name} "
+        "(English: 'Mary', 'Gabriel', 'Congregation'; "
+        "Russian: 'Мария' with correct feminine grammatical gender, 'Гавриил', 'Анна', '1-я книга Царств', 'служение' instead of 'услужение'; "
+        "Farsi: 'مریم', 'جبرئیل', 'عیسی مسیح', 'کتاب مقدس', 'محصول' for 'oogst' instead of 'درخت').\n"
+        "9. Translate accurately and without omissions. Do not summarize, condense, simplify, or omit proper names, "
         "biblical figures (e.g. David, Jesus, Moses, Paul), locations, numbers, or clauses.\n"
     )
-    ctx = _trim_prev_context(prev_context, max_chars=180)
+    ctx = _trim_prev_context(prev_context, max_chars=380)
     if ctx:
-        prompt += f'\nREAD-ONLY BACKGROUND (previous sentence — DO NOT translate or repeat this in your output): "{ctx}"'
+        prompt += f'\nREAD-ONLY BACKGROUND (previous context — DO NOT translate or repeat this in your output): "{ctx}"'
     return prompt
 
 
@@ -314,7 +329,7 @@ class Translator:
                 retry_system_prompt = (
                     build_translation_system_prompt(source_lang_name, lang_name, prev_context="")
                     + "\nCRITICAL: Previous attempt expanded beyond source text. "
-                    "Translate ONLY the literal words in <text>. Do NOT quote or add Bible verses."
+                    "Translate ONLY the spoken content in <text>. Do NOT quote or add Bible verses."
                 )
                 retry_user_message = build_translation_user_message(text)
                 retry_resp = await client.chat(

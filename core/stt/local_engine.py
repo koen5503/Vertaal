@@ -1,6 +1,7 @@
 """Local Speech-to-Text engine using Apple Silicon MLX-Whisper and VAD accumulation."""
 
 import asyncio
+from collections import deque
 import difflib
 import os
 import re
@@ -224,6 +225,7 @@ class LocalSTTEngine(BaseSTTEngine):
         self.silence_frames = 0
         self.speech_frames = 0
         self.last_transcript = ""
+        self.recent_final_segments: deque = deque(maxlen=3)
         self.active_seg_id: Optional[str] = None
         self.last_interim_s: float = 0.0
         self.silence_heartbeat_sec: float = float(os.getenv("SILENCE_HEARTBEAT_SEC", "60"))
@@ -288,6 +290,7 @@ class LocalSTTEngine(BaseSTTEngine):
                 self.speech_frames = 0
                 self.active_seg_id = None
                 self.last_interim_s = 0.0
+                self.recent_final_segments.clear()
                 self.engine.current_seg_id = f"seg_{int(time.time()*1000)}"
                 if not self.engine.audio_stream.running:
                     self.engine.audio_stream.start()
@@ -387,6 +390,8 @@ class LocalSTTEngine(BaseSTTEngine):
                 if transcript:
                     print(f"STT [final]: '{transcript}'")
                     self.engine.extend_session_window(reason="stt_activity")
+                    prev_ctx = " ".join(self.recent_final_segments).strip()
+                    self.recent_final_segments.append(transcript)
                     self.last_transcript = transcript[-1200:]
                     self.engine.last_transcript = self.last_transcript
 
@@ -410,7 +415,8 @@ class LocalSTTEngine(BaseSTTEngine):
                             self.engine.target_lang_1,
                             "trans1",
                             chain_to=back_chain if back_src == "trans1" else [],
-                            is_interim=False
+                            is_interim=False,
+                            prev_context=prev_ctx,
                         )
                     )
                     asyncio.create_task(
@@ -420,7 +426,8 @@ class LocalSTTEngine(BaseSTTEngine):
                             self.engine.target_lang_2,
                             "trans2",
                             chain_to=back_chain if back_src == "trans2" else [],
-                            is_interim=False
+                            is_interim=False,
+                            prev_context=prev_ctx,
                         )
                     )
                     if getattr(self.engine, "enable_trans_3", True) and self.engine.target_lang_3:
@@ -431,7 +438,8 @@ class LocalSTTEngine(BaseSTTEngine):
                                 self.engine.target_lang_3,
                                 "trans3",
                                 chain_to=back_chain if back_src == "trans3" else [],
-                                is_interim=False
+                                is_interim=False,
+                                prev_context=prev_ctx,
                             )
                         )
 
@@ -440,6 +448,7 @@ class LocalSTTEngine(BaseSTTEngine):
                 self.speech_frames = 0
                 self.active_seg_id = None
                 self.last_interim_s = 0.0
+                self.recent_final_segments.clear()
                 self.engine.current_seg_id = f"seg_{int(time.time()*1000)}"
 
             # --- Incremental Interim Trigger (Option B: continuous speech reaching interim interval) ---
@@ -455,6 +464,7 @@ class LocalSTTEngine(BaseSTTEngine):
                 if transcript:
                     print(f"STT [interim]: '{transcript}'")
                     self.engine.extend_session_window(reason="stt_activity")
+                    prev_ctx = " ".join(self.recent_final_segments).strip()
                     msg = {
                         "id": seg_id,
                         "status": "interim",
@@ -471,7 +481,8 @@ class LocalSTTEngine(BaseSTTEngine):
                             self.engine.target_lang_1,
                             "trans1",
                             chain_to=back_chain if back_src == "trans1" else [],
-                            is_interim=True
+                            is_interim=True,
+                            prev_context=prev_ctx,
                         )
                     )
                     asyncio.create_task(
@@ -481,7 +492,8 @@ class LocalSTTEngine(BaseSTTEngine):
                             self.engine.target_lang_2,
                             "trans2",
                             chain_to=back_chain if back_src == "trans2" else [],
-                            is_interim=True
+                            is_interim=True,
+                            prev_context=prev_ctx,
                         )
                     )
                     if getattr(self.engine, "enable_trans_3", True) and self.engine.target_lang_3:
@@ -492,7 +504,8 @@ class LocalSTTEngine(BaseSTTEngine):
                                 self.engine.target_lang_3,
                                 "trans3",
                                 chain_to=back_chain if back_src == "trans3" else [],
-                                is_interim=True
+                                is_interim=True,
+                                prev_context=prev_ctx,
                             )
                         )
 

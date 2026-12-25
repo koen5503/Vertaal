@@ -812,7 +812,15 @@ class TestDeploymentContract(unittest.TestCase):
             warmup_end = server_src.find("warmup_ollama(OLLAMA_MODEL", warmup_start)
         warmup_code = server_src[warmup_start:warmup_end]
 
-        namespace = {"urllib": __import__("urllib.request"), "json": json, "logging": logging, "time": time}
+        from core.translation import build_translation_system_prompt, build_translation_user_message
+        namespace = {
+            "urllib": __import__("urllib.request"),
+            "json": json,
+            "logging": logging,
+            "time": time,
+            "build_translation_system_prompt": build_translation_system_prompt,
+            "build_translation_user_message": build_translation_user_message,
+        }
         exec(compile(warmup_code, "runpod_server.py", "exec"), namespace)
         warmup_func = namespace["warmup_ollama"]
 

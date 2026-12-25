@@ -146,17 +146,14 @@ class TestConfigModes(unittest.TestCase):
     # RunPod GPU Fallback Hierarchy
     # ------------------------------------------------------------------------
     def test_runpod_gpu_fallbacks_default_contains_all_models(self):
-        """Default GPU fallback list must start with RTX A5000 and contain all models deduplicated."""
+        """Default GPU fallback list must start with RTX A5000, exclude 16 GB GPUs, and contain 20+ GB models deduplicated."""
         expected_gpus = [
             "NVIDIA RTX A5000",
-            "NVIDIA RTX A4000",
             "NVIDIA RTX 4000 Ada Generation",
             "NVIDIA RTX 4000 SFF Ada Generation",
             "NVIDIA RTX A4500",
             "NVIDIA GeForce RTX 3090",
             "NVIDIA GeForce RTX 3090 Ti",
-            "NVIDIA GeForce RTX 4080",
-            "NVIDIA GeForce RTX 4080 SUPER",
             "NVIDIA GeForce RTX 4090",
             "NVIDIA RTX A6000",
             "NVIDIA A40",
@@ -164,26 +161,28 @@ class TestConfigModes(unittest.TestCase):
         ]
         gpus = get_runpod_gpu_fallbacks({})
         self.assertEqual(gpus, expected_gpus)
-        self.assertEqual(len(gpus), 13)
+        self.assertEqual(len(gpus), 10)
         self.assertEqual(len(gpus), len(set(gpus)), "Fallback list must not contain duplicates")
+        for excluded_16gb in ("NVIDIA RTX A4000", "NVIDIA GeForce RTX 4080", "NVIDIA GeForce RTX 4080 SUPER"):
+            self.assertNotIn(excluded_16gb, gpus)
 
     def test_runpod_gpu_fallbacks_custom_preferred(self):
         """When RUNPOD_GPU_ID is a supported fallback, it moves to the front with no duplicates."""
         gpus = get_runpod_gpu_fallbacks({"RUNPOD_GPU_ID": "NVIDIA GeForce RTX 3090"})
         self.assertEqual(gpus[0], "NVIDIA GeForce RTX 3090")
-        self.assertEqual(len(gpus), 13)
+        self.assertEqual(len(gpus), 10)
         self.assertEqual(gpus.count("NVIDIA GeForce RTX 3090"), 1)
 
         gpus_ada = get_runpod_gpu_fallbacks({"RUNPOD_GPU_ID": "NVIDIA RTX 4000 Ada Generation"})
         self.assertEqual(gpus_ada[0], "NVIDIA RTX 4000 Ada Generation")
-        self.assertEqual(len(gpus_ada), 13)
+        self.assertEqual(len(gpus_ada), 10)
         self.assertEqual(gpus_ada.count("NVIDIA RTX 4000 Ada Generation"), 1)
 
     def test_runpod_gpu_fallbacks_custom_nonstandard_gpu(self):
         """Custom unlisted GPU prepends to the front of all fallback models."""
         gpus = get_runpod_gpu_fallbacks({"RUNPOD_GPU_ID": "NVIDIA H100 80GB HBM3"})
         self.assertEqual(gpus[0], "NVIDIA H100 80GB HBM3")
-        self.assertEqual(len(gpus), 14)
+        self.assertEqual(len(gpus), 11)
         self.assertEqual(len(gpus), len(set(gpus)))
 
 

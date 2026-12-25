@@ -389,7 +389,7 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         self.assertNotIn("literal", calls[1]["messages"][0]["content"].lower())
         self.assertIs(calls[1]["options"]["use_mmap"], False)
 
-        # Verify warmup_ollama sends use_mmap=False and num_ctx=2048
+        # Verify warmup_ollama sends real translation system prompt, <text> user message, num_predict=16, use_mmap=False, and num_ctx=2048
         captured_req = {}
 
         def fake_urlopen(req, timeout=None):
@@ -404,7 +404,14 @@ class TestPhase1TranslationQuality(unittest.TestCase):
             ok = mod.warmup_ollama("gemma3:12b", host="http://127.0.0.1:11434", max_retries=1)
         self.assertTrue(ok)
         self.assertEqual(captured_req["body"]["options"]["num_ctx"], 2048)
+        self.assertEqual(captured_req["body"]["options"]["num_predict"], 16)
         self.assertIs(captured_req["body"]["options"]["use_mmap"], False)
+        warmup_msgs = captured_req["body"]["messages"]
+        self.assertEqual(len(warmup_msgs), 2)
+        self.assertEqual(warmup_msgs[0]["role"], "system")
+        self.assertEqual(warmup_msgs[0]["content"], build_translation_system_prompt("Dutch", "English"))
+        self.assertEqual(warmup_msgs[1]["role"], "user")
+        self.assertEqual(warmup_msgs[1]["content"], build_translation_user_message("Goedemorgen."))
 
     def test_condense_runpod_logs_recognizes_gemma3(self):
         stage, _ = condense_runpod_logs("Loaded gemma3:12b weights into cache")

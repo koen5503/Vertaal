@@ -139,9 +139,12 @@ def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_ret
                 f"{host}/api/chat",
                 data=json.dumps({
                     "model": model_name,
-                    "messages": [{"role": "user", "content": "hi"}],
+                    "messages": [
+                        {"role": "system", "content": build_translation_system_prompt("Dutch", "English")},
+                        {"role": "user", "content": build_translation_user_message("Goedemorgen.")},
+                    ],
                     "stream": False,
-                    "options": {"temperature": 0, "num_ctx": 2048, "use_mmap": False},
+                    "options": {"temperature": 0, "num_ctx": 2048, "num_predict": 16, "use_mmap": False},
                     "keep_alive": -1,
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},

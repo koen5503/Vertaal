@@ -69,10 +69,19 @@ def _load_runpod_server_module():
         "fastapi": fake_fastapi,
         "uvicorn": fake_uvicorn,
     }
+    import threading
+    _orig_thread_start = threading.Thread.start
+
+    def _safe_thread_start(thread_self):
+        target = getattr(thread_self, "_target", None)
+        if getattr(target, "__name__", "") == "auto_shutdown":
+            return None
+        return _orig_thread_start(thread_self)
+
     with patch.dict(os.environ, env_clean, clear=True), \
          patch.dict(sys.modules, patched_modules), \
          patch("urllib.request.urlopen", return_value=fake_resp), \
-         patch("threading.Thread.start", return_value=None):
+         patch("threading.Thread.start", autospec=True, side_effect=_safe_thread_start):
         if "runpod_server" in sys.modules:
             del sys.modules["runpod_server"]
         mod = importlib.import_module("runpod_server")
@@ -831,6 +840,125 @@ class TestPhase2RuntimeAndUIBugs(unittest.TestCase):
         self.assertEqual(res_en, "Grace and peace.")
         self.assertEqual(res_ru, "Благодать и мир.")
         self.assertEqual(res_fa, "فیض و سلامتی.")
+
+    def test_optie3a_dynamic_use_mmap_parallel_init_and_log_badges(self):
+        """Optie 3A: dynamic OLLAMA_USE_MMAP env toggle, parallel Whisper+Ollama startup, and NVMe/VRAM log badges."""
+        import threading
+        import time as _time
+
+        # 1. Default OLLAMA_USE_MMAP is False when unset
+        env_clean = {k: v for k, v in os.environ.items() if k != "OLLAMA_USE_MMAP"}
+        with patch.dict(os.environ, env_clean, clear=True):
+            mod_default, _ = _load_runpod_server_module()
+            self.assertIs(mod_default.OLLAMA_USE_MMAP, False)
+
+        # 2. OLLAMA_USE_MMAP=true propagates to warmup_ollama and translate_text, and Whisper + Ollama init run concurrently
+        overlap_events = {"whisper_started": threading.Event(), "ollama_started": threading.Event(), "overlapped": False}
+        warmup_payloads = []
+        chat_calls = []
+
+        def fake_urlopen(req, timeout=None):
+            warmup_payloads.append(json.loads(req.data.decode("utf-8")))
+            overlap_events["ollama_started"].set()
+            if overlap_events["whisper_started"].wait(timeout=1.0):
+                overlap_events["overlapped"] = True
+            resp = MagicMock()
+            resp.status = 200
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            return resp
+
+        fake_fw = types.ModuleType("faster_whisper")
+
+        def fake_whisper_ctor(*args, **kwargs):
+            overlap_events["whisper_started"].set()
+            if overlap_events["ollama_started"].wait(timeout=1.0):
+                overlap_events["overlapped"] = True
+            m = MagicMock()
+            m.transcribe.return_value = ([], MagicMock())
+            return m
+
+        fake_fw.WhisperModel = fake_whisper_ctor
+
+        class FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def chat(self, **kwargs):
+                chat_calls.append(kwargs)
+                return {"message": {"content": "Good morning."}}
+
+        fake_ollama = types.ModuleType("ollama")
+        fake_ollama.AsyncClient = FakeAsyncClient
+
+        fake_fastapi = types.ModuleType("fastapi")
+
+        class _FakeFastAPI:
+            def get(self, *args, **kwargs):
+                return lambda fn: fn
+
+            def post(self, *args, **kwargs):
+                return lambda fn: fn
+
+            def websocket(self, *args, **kwargs):
+                return lambda fn: fn
+
+        fake_fastapi.FastAPI = _FakeFastAPI
+        fake_fastapi.WebSocket = object
+        fake_fastapi.WebSocketDisconnect = type("WebSocketDisconnect", (Exception,), {})
+        fake_uvicorn = types.ModuleType("uvicorn")
+        fake_uvicorn.run = MagicMock()
+
+        patched_modules = {
+            "faster_whisper": fake_fw,
+            "ollama": fake_ollama,
+            "fastapi": fake_fastapi,
+            "uvicorn": fake_uvicorn,
+        }
+        _orig_thread_start = threading.Thread.start
+
+        def _safe_thread_start(thread_self):
+            target = getattr(thread_self, "_target", None)
+            if getattr(target, "__name__", "") == "auto_shutdown":
+                return None
+            return _orig_thread_start(thread_self)
+
+        with patch.dict(os.environ, {"OLLAMA_USE_MMAP": "true"}), \
+             patch.dict(sys.modules, patched_modules), \
+             patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+             patch("threading.Thread.start", autospec=True, side_effect=_safe_thread_start):
+            if "runpod_server" in sys.modules:
+                del sys.modules["runpod_server"]
+            mod_nvme = importlib.import_module("runpod_server")
+
+        self.assertIs(mod_nvme.OLLAMA_USE_MMAP, True)
+        self.assertTrue(overlap_events["overlapped"], "Whisper load and Ollama warmup must run in parallel on startup")
+        self.assertEqual(len(warmup_payloads), 1)
+        self.assertIs(warmup_payloads[0]["options"]["use_mmap"], True)
+
+        out = asyncio.run(mod_nvme.translate_text("Goedemorgen.", "en", "nl"))
+        self.assertEqual(out, "Good morning.")
+        self.assertEqual(len(chat_calls), 1)
+        self.assertIs(chat_calls[0]["options"]["use_mmap"], True)
+
+        # 3. condense_runpod_logs detects Optie 3A NVMe download and Ollama GPU VRAM loading badges
+        nvme_dl_logs = "\n".join([
+            "=== [7/8] Staging Models & Exporting Environment ===",
+            "[Boot] Local NVMe pull enabled (32GB free on /root >= 18GB guard).",
+            "=== [8/8] Starting Services ===",
+            "[Boot] Downloading models to local NVMe SSD in parallel (Ollama gemma3:12b + Faster-Whisper large-v3)...",
+        ])
+        stage_dl, _ = condense_runpod_logs(nvme_dl_logs)
+        self.assertIn("Modellen downloaden naar lokale NVMe SSD", stage_dl)
+
+        vram_logs = "\n".join([
+            "=== [8/8] Starting Services ===",
+            "[Boot] Ollama gemma3:12b downloaded to local NVMe SSD (OLLAMA_USE_MMAP=true).",
+            "time=2026-12-26T15:00:00Z level=INFO source=server.go:100 msg=\"llm server loading model\"",
+            "load_tensors: offloaded 49/49 layers to GPU",
+        ])
+        stage_vram, _ = condense_runpod_logs(vram_logs)
+        self.assertIn("Ollama (gemma3:12b) in GPU VRAM laden", stage_vram)
 
 
 if __name__ == "__main__":

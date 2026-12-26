@@ -1,5 +1,6 @@
 import asyncio
 from collections import deque
+import concurrent.futures
 import difflib
 import glob
 import json
@@ -57,6 +58,14 @@ WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small") # small, medium, large-v3, o
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:12b")
 OLLAMA_MODELS = os.getenv("OLLAMA_MODELS", "/root/.ollama/models" if os.path.isdir("/root/.ollama/models") else "/workspace/models/ollama")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
+
+def _resolve_ollama_use_mmap() -> bool:
+    raw = os.getenv("OLLAMA_USE_MMAP")
+    if raw is not None:
+        return raw.strip().lower() in ("1", "true", "yes")
+    return False
+
+OLLAMA_USE_MMAP = _resolve_ollama_use_mmap()
 
 def resolve_whisper_model_path(model_name_or_path: str) -> Optional[str]:
     """Resolve local flat model directory in /root/models, /workspace/models or filesystem if present."""
@@ -126,9 +135,6 @@ def load_whisper_model(model_name: str, device: str = "cuda", compute_type: str 
             return WhisperModel(model_name, device=device, compute_type=compute_type)
         raise
 
-model = load_whisper_model(WHISPER_MODEL, device="cuda", compute_type="float16")
-logging.info("Whisper model initialized and ready.")
-
 def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_retries: int = 2):
     """Pre-warm Ollama LLM into GPU VRAM so subsequent translation requests are instantaneous."""
     for attempt in range(max_retries):
@@ -144,7 +150,7 @@ def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_ret
                         {"role": "user", "content": build_translation_user_message("Goedemorgen.")},
                     ],
                     "stream": False,
-                    "options": {"temperature": 0, "num_ctx": 2048, "num_predict": 16, "use_mmap": False},
+                    "options": {"temperature": 0, "num_ctx": 2048, "num_predict": 16, "use_mmap": OLLAMA_USE_MMAP},
                     "keep_alive": -1,
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
@@ -161,7 +167,13 @@ def warmup_ollama(model_name: str, host: str = "http://127.0.0.1:11434", max_ret
     logging.error(f"[Ollama Init] Warning: Ollama {model_name} could not be pre-warmed within timeout.")
     return False
 
-ollama_ready = warmup_ollama(OLLAMA_MODEL, OLLAMA_URL)
+# Parallel GPU initialization: start Ollama warmup while Faster-Whisper loads into GPU VRAM
+with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _init_executor:
+    _ollama_warmup_future = _init_executor.submit(lambda: warmup_ollama(OLLAMA_MODEL, OLLAMA_URL))
+    model = load_whisper_model(WHISPER_MODEL, device="cuda", compute_type="float16")
+    logging.info("Whisper model initialized and ready.")
+    ollama_ready = _ollama_warmup_future.result()
+
 if ollama_ready:
     logging.info("Ollama model initialized and ready.")
 else:
@@ -321,7 +333,7 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
             ],
-            options={"temperature": 0, "num_ctx": 2048, "num_predict": num_predict, "use_mmap": False},
+            options={"temperature": 0, "num_ctx": 2048, "num_predict": num_predict, "use_mmap": OLLAMA_USE_MMAP},
             keep_alive=-1,
         )
         ollama_ready = True
@@ -346,7 +358,7 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
                     {"role": "system", "content": retry_system_prompt},
                     {"role": "user", "content": retry_user_message},
                 ],
-                options={"temperature": 0, "num_ctx": 2048, "num_predict": retry_num_predict, "use_mmap": False},
+                options={"temperature": 0, "num_ctx": 2048, "num_predict": retry_num_predict, "use_mmap": OLLAMA_USE_MMAP},
                 keep_alive=-1,
             )
             retry_cleaned = clean_translation_meta(retry_resp['message']['content'].strip())

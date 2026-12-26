@@ -1503,10 +1503,11 @@ class TestCorePackage(unittest.TestCase):
             self.assertEqual(recorded_requests[0].get_method(), "GET")
             self.assertIn("/v2/templates/tmpl-q1w7juynsy", recorded_requests[0].full_url)
 
-            # Check mutation sends pure 8000/http
+            # Check mutation sends pure 8000/http and enforces containerDiskInGb >= 40
             mutation_body = json.loads(recorded_requests[1].data.decode("utf-8"))
             self.assertIn("saveTemplate", mutation_body["query"])
             self.assertIn('ports: "8000/http"', mutation_body["query"])
+            self.assertIn("containerDiskInGb: 40", mutation_body["query"])
             self.assertNotIn('8000/tcp', mutation_body["query"])
             self.assertIn('id: "tmpl-q1w7juynsy"', mutation_body["query"])
 

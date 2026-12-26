@@ -60,9 +60,18 @@ def _load_runpod_server_for_phase3():
         "fastapi": fake_fastapi,
         "uvicorn": fake_uvicorn,
     }
+    import threading
+    _orig_thread_start = threading.Thread.start
+
+    def _safe_thread_start(thread_self):
+        target = getattr(thread_self, "_target", None)
+        if getattr(target, "__name__", "") == "auto_shutdown":
+            return None
+        return _orig_thread_start(thread_self)
+
     with patch.dict(sys.modules, patched_modules), \
          patch("urllib.request.urlopen", return_value=fake_resp), \
-         patch("threading.Thread.start", return_value=None):
+         patch("threading.Thread.start", autospec=True, side_effect=_safe_thread_start):
         if "runpod_server" in sys.modules:
             del sys.modules["runpod_server"]
         mod = importlib.import_module("runpod_server")

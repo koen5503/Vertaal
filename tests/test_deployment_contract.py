@@ -510,6 +510,7 @@ class TestDeploymentContract(unittest.TestCase):
             "av": "14.0.1",
             "tokenizers": "0.21.0",
             "onnxruntime": "1.20.1",
+            "hf-transfer": "0.1.9",
         }
 
         # 1. requirements-pod.txt verification
@@ -526,7 +527,7 @@ class TestDeploymentContract(unittest.TestCase):
         self.assertEqual(
             set(found_packages.keys()),
             set(required_packages.keys()),
-            "requirements-pod.txt must contain all 11 required packages",
+            "requirements-pod.txt must contain all 12 required packages",
         )
         for pkg, expected_ver in required_packages.items():
             self.assertEqual(
@@ -651,6 +652,7 @@ class TestDeploymentContract(unittest.TestCase):
         }
 
         routed_urls = []
+        captured_mutations = []
         def router(req, timeout=10.0):
             routed_urls.append(req.full_url)
             if "/v2/templates" in req.full_url:
@@ -663,6 +665,7 @@ class TestDeploymentContract(unittest.TestCase):
                 if "podTemplates" in body["query"]:
                     mock_r.read.return_value = json.dumps(gql_query_resp).encode("utf-8")
                 else:
+                    captured_mutations.append(body["query"])
                     mock_r.read.return_value = json.dumps(gql_mut_resp).encode("utf-8")
                 mock_r.__enter__.return_value = mock_r
                 return mock_r
@@ -674,6 +677,37 @@ class TestDeploymentContract(unittest.TestCase):
             # Must have attempted REST v2 first, then GraphQL query and mutation
             self.assertTrue(any("/v2/templates" in u for u in routed_urls))
             self.assertTrue(any("graphql" in u for u in routed_urls))
+            self.assertEqual(len(captured_mutations), 1)
+            self.assertIn("containerDiskInGb: 40", captured_mutations[0])
+
+        # 2b. REST API v2 returns 8000/http but containerDiskInGb=20 (<40) -> upgrades disk to 40 via GraphQL mutation
+        disk_upgrade_mutations = []
+        def router_low_disk(req, timeout=10.0):
+            mock_r = MagicMock()
+            mock_r.status = 200
+            mock_r.headers = {}
+            if "/v2/templates" in req.full_url:
+                mock_r.read.return_value = json.dumps({
+                    "id": "tmpl-low-disk",
+                    "name": "ondertitels-low-disk",
+                    "imageName": "runpod/pytorch:2.4.0",
+                    "ports": "8000/http",
+                    "containerDiskInGb": 20,
+                    "volumeInGb": 0,
+                    "volumeMountPath": "/workspace",
+                }).encode("utf-8")
+            else:
+                body = json.loads(req.data.decode("utf-8"))
+                disk_upgrade_mutations.append(body["query"])
+                mock_r.read.return_value = json.dumps(gql_mut_resp).encode("utf-8")
+            mock_r.__enter__.return_value = mock_r
+            return mock_r
+
+        with patch("urllib.request.urlopen", side_effect=router_low_disk):
+            self.assertTrue(stt.ensure_template_http_ports("test-key", "tmpl-low-disk"))
+            self.assertEqual(len(disk_upgrade_mutations), 1)
+            self.assertIn("containerDiskInGb: 40", disk_upgrade_mutations[0])
+            self.assertIn('ports: "8000/http"', disk_upgrade_mutations[0])
 
         # 3. Exception guard: unexpected error never throws
         def crashing_urlopen(req, timeout=10.0):
@@ -807,7 +841,9 @@ class TestDeploymentContract(unittest.TestCase):
         from unittest.mock import MagicMock, patch
 
         warmup_start = server_src.find("def warmup_ollama")
-        warmup_end = server_src.find("ollama_ready = warmup_ollama(OLLAMA_MODEL", warmup_start)
+        warmup_end = server_src.find("# Parallel GPU initialization", warmup_start)
+        if warmup_end == -1:
+            warmup_end = server_src.find("ollama_ready = warmup_ollama(OLLAMA_MODEL", warmup_start)
         if warmup_end == -1:
             warmup_end = server_src.find("warmup_ollama(OLLAMA_MODEL", warmup_start)
         warmup_code = server_src[warmup_start:warmup_end]
@@ -818,6 +854,7 @@ class TestDeploymentContract(unittest.TestCase):
             "json": json,
             "logging": logging,
             "time": time,
+            "OLLAMA_USE_MMAP": False,
             "build_translation_system_prompt": build_translation_system_prompt,
             "build_translation_user_message": build_translation_user_message,
         }
@@ -1073,6 +1110,33 @@ class TestDeploymentContract(unittest.TestCase):
             r"uvicorn\.run\(\s*app,",
             "runpod_server.py must pass app object directly to uvicorn.run to prevent duplicate Whisper instantiation",
         )
+
+    def test_optie3a_nvme_pull_and_fallback_contract(self):
+        """Verify Optie 3A: >=18GB NVMe disk guard, RUNPOD_MODEL_SOURCE toggle, parallel pull, per-model symlink fallback, and dynamic OLLAMA_USE_MMAP."""
+        # 1. boot.sh checks
+        self.assertIn('RUNPOD_MODEL_SOURCE="${RUNPOD_MODEL_SOURCE:-nvme_pull}"', self.boot_src)
+        self.assertIn("df -BG --output=avail /root", self.boot_src)
+        self.assertIn('[ "$FREE_ROOT_GB" -ge 18 ]', self.boot_src)
+        self.assertIn("export HF_HUB_ENABLE_HF_TRANSFER=1", self.boot_src)
+        self.assertIn('timeout 180 ollama pull "$TARGET_OLLAMA_MODEL" &', self.boot_src)
+        self.assertIn("snapshot_download('Systran/faster-whisper-large-v3', local_dir='/root/models/faster-whisper-large-v3')", self.boot_src)
+        self.assertIn("export OLLAMA_USE_MMAP=true", self.boot_src)
+        self.assertIn("export OLLAMA_USE_MMAP=false", self.boot_src)
+        self.assertIn("ln -sfn /workspace/models/faster-whisper-large-v3 /root/models/faster-whisper-large-v3", self.boot_src)
+        self.assertIn("ln -sfn /workspace/models/ollama /root/.ollama/models", self.boot_src)
+        # Strictly forbid copying multi-GB models from /workspace/models to /root via cp or Python
+        self.assertNotIn("cp -r /workspace/models", self.boot_src)
+        self.assertNotIn("cp -a /workspace/models", self.boot_src)
+        self.assertNotIn("copyfileobj", self.boot_src)
+
+        # 2. runpod_server.py checks
+        runpod_server_path = os.path.join(self.project_root, "runpod_server.py")
+        with open(runpod_server_path, "r", encoding="utf-8") as f:
+            server_src = f.read()
+        self.assertIn("def _resolve_ollama_use_mmap", server_src)
+        self.assertIn("OLLAMA_USE_MMAP = _resolve_ollama_use_mmap()", server_src)
+        self.assertIn('"use_mmap": OLLAMA_USE_MMAP', server_src)
+        self.assertIn("concurrent.futures.ThreadPoolExecutor", server_src)
 
 
 if __name__ == "__main__":

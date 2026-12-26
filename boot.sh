@@ -14,7 +14,7 @@ set -euo pipefail
 
 # Self-update boot.sh at the very top to always match repository
 OLLAMA_VERSION="0.40.25"
-BUNDLE_VERSION="2026.11.2+7eeecc2e"
+BUNDLE_VERSION="2026.11.2+4514fe33"
 REPO_BRANCH="${RUNPOD_REPO_BRANCH:-feature/local-mac-ai-pipeline}"
 REPO_RAW="${RUNPOD_REPO_RAW:-https://raw.githubusercontent.com/koen5503/Vertaal/${REPO_BRANCH}}"
 FALLBACK_REPO_RAW="https://raw.githubusercontent.com/koen5503/Vertaal/main"
@@ -304,20 +304,6 @@ echo "[Boot] Phase [6/8] completed in $(( now - LAST_PHASE_TIME ))s (Total: $(( 
 LAST_PHASE_TIME=$now
 
 echo "=== [7/8] Staging Models & Exporting Environment ==="
-if [ -d "/workspace/models/ollama" ]; then
-    echo "Linking Ollama models from /workspace to local SSD (/root/.ollama/models)..."
-    mkdir -p /root/.ollama
-    rm -rf /root/.ollama/models
-    ln -sfn /workspace/models/ollama /root/.ollama/models
-fi
-
-if [ -d "/workspace/models/faster-whisper-large-v3" ]; then
-    echo "Linking Faster-Whisper large-v3 from /workspace to local SSD (/root/models/faster-whisper-large-v3)..."
-    mkdir -p /root/models
-    rm -rf /root/models/faster-whisper-large-v3
-    ln -sfn /workspace/models/faster-whisper-large-v3 /root/models/faster-whisper-large-v3
-fi
-
 export TMPDIR=/tmp
 export HF_HOME=/tmp/hf_cache
 export TORCH_HOME=/tmp/torch_cache
@@ -327,6 +313,7 @@ export OLLAMA_NUM_PARALLEL=3
 export OLLAMA_KEEP_ALIVE=-1
 export OLLAMA_LOAD_TIMEOUT=10m
 export WHISPER_MODEL=/root/models/faster-whisper-large-v3
+export HF_HUB_ENABLE_HF_TRANSFER=1
 
 # Configure CUDA / cuDNN library paths
 for nv_lib in /root/venv/lib/python*/site-packages/nvidia/*/lib; do
@@ -336,6 +323,33 @@ for nv_lib in /root/venv/lib/python*/site-packages/nvidia/*/lib; do
 done
 if [ -d "/usr/local/cuda/lib64" ]; then
     export LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
+fi
+
+RUNPOD_MODEL_SOURCE="${RUNPOD_MODEL_SOURCE:-nvme_pull}"
+FREE_ROOT_GB=$(df -BG --output=avail /root 2>/dev/null | tail -1 | tr -dc '0-9' || echo "0")
+if ! [[ "$FREE_ROOT_GB" =~ ^[0-9]+$ ]]; then FREE_ROOT_GB=0; fi
+
+USE_NVME_PULL=false
+if [ "$RUNPOD_MODEL_SOURCE" = "nvme_pull" ] && [ "$FREE_ROOT_GB" -ge 18 ]; then
+    USE_NVME_PULL=true
+    echo "[Boot] Local NVMe pull enabled (${FREE_ROOT_GB}GB free on /root >= 18GB guard)."
+    rm -rf /root/.ollama/models /root/models/faster-whisper-large-v3
+    mkdir -p /root/.ollama/models /root/models/faster-whisper-large-v3
+else
+    echo "[Boot] Symlink mode active (RUNPOD_MODEL_SOURCE=${RUNPOD_MODEL_SOURCE}, ${FREE_ROOT_GB}GB free on /root)."
+    if [ -d "/workspace/models/ollama" ]; then
+        echo "Linking Ollama models from /workspace to local SSD (/root/.ollama/models)..."
+        mkdir -p /root/.ollama
+        rm -rf /root/.ollama/models
+        ln -sfn /workspace/models/ollama /root/.ollama/models
+    fi
+    if [ -d "/workspace/models/faster-whisper-large-v3" ]; then
+        echo "Linking Faster-Whisper large-v3 from /workspace to local SSD (/root/models/faster-whisper-large-v3)..."
+        mkdir -p /root/models
+        rm -rf /root/models/faster-whisper-large-v3
+        ln -sfn /workspace/models/faster-whisper-large-v3 /root/models/faster-whisper-large-v3
+    fi
+    export OLLAMA_USE_MMAP=false
 fi
 
 now=$(date +%s)
@@ -353,6 +367,51 @@ for i in $(seq 1 25); do
     fi
     sleep 0.2
 done
+
+if [ "$USE_NVME_PULL" = true ]; then
+    TARGET_OLLAMA_MODEL="${OLLAMA_MODEL:-gemma3:12b}"
+    echo "[Boot] Downloading models to local NVMe SSD in parallel (Ollama ${TARGET_OLLAMA_MODEL} + Faster-Whisper large-v3)..."
+    timeout 180 ollama pull "$TARGET_OLLAMA_MODEL" &
+    OLLAMA_DL_PID=$!
+    HF_HUB_ENABLE_HF_TRANSFER=1 /root/venv/bin/python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-large-v3', local_dir='/root/models/faster-whisper-large-v3')" &
+    WHISPER_DL_PID=$!
+
+    OLLAMA_DL_RC=0
+    wait "$OLLAMA_DL_PID" || OLLAMA_DL_RC=$?
+    WHISPER_DL_RC=0
+    wait "$WHISPER_DL_PID" || WHISPER_DL_RC=$?
+
+    if [ "$WHISPER_DL_RC" -eq 0 ] && [ -s "/root/models/faster-whisper-large-v3/model.bin" ]; then
+        echo "[Boot] Faster-Whisper large-v3 downloaded to local NVMe SSD."
+    else
+        echo "[Boot] Warning: Faster-Whisper local NVMe download exited ${WHISPER_DL_RC}; activating /workspace symlink fallback..."
+        rm -rf /root/models/faster-whisper-large-v3
+        if [ -d "/workspace/models/faster-whisper-large-v3" ]; then
+            ln -sfn /workspace/models/faster-whisper-large-v3 /root/models/faster-whisper-large-v3
+        fi
+    fi
+
+    if [ "$OLLAMA_DL_RC" -eq 0 ] && ollama list 2>/dev/null | grep -q "$TARGET_OLLAMA_MODEL"; then
+        export OLLAMA_USE_MMAP=true
+        echo "[Boot] Ollama ${TARGET_OLLAMA_MODEL} downloaded to local NVMe SSD (OLLAMA_USE_MMAP=true)."
+    else
+        echo "[Boot] Warning: Ollama local NVMe pull exited ${OLLAMA_DL_RC}; activating /workspace symlink fallback..."
+        pkill -9 -f "ollama serve" 2>/dev/null || true
+        sleep 0.5
+        rm -rf /root/.ollama/models
+        if [ -d "/workspace/models/ollama" ]; then
+            ln -sfn /workspace/models/ollama /root/.ollama/models
+        fi
+        export OLLAMA_USE_MMAP=false
+        ollama serve &
+        for i in $(seq 1 25); do
+            if curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+                break
+            fi
+            sleep 0.2
+        done
+    fi
+fi
 
 echo "[Boot] Ollama daemon running. Models will be initialized and pre-warmed by server."
 

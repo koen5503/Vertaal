@@ -230,6 +230,12 @@ def condense_runpod_logs(raw_logs: str) -> Tuple[str, List[str]]:
         elif "starting services" in l_lower or "ollama serve" in l_lower:
             progress_info = "Services opstarten"
             break
+        elif "downloading models to local nvme" in l_lower or "snapshot_download" in l_lower:
+            progress_info = "Modellen downloaden naar lokale NVMe SSD"
+            break
+        elif "pre-warming ollama" in l_lower or "load_tensors" in l_lower or "llm server loading model" in l_lower:
+            progress_info = "Ollama (gemma3:12b) in GPU VRAM laden"
+            break
         elif bool(re.search(r"\bloading faster-whisper", l_lower)):
             progress_info = "Faster-Whisper in GPU laden"
             break
@@ -761,6 +767,19 @@ class RunPodSTTEngine(BaseSTTEngine):
         if not api_key or not template_id:
             return False
 
+        MIN_TEMPLATE_CONTAINER_DISK_GB = 40
+
+        def _extract_disk_gb(tpl: dict) -> Optional[int]:
+            raw_disk = tpl.get("containerDiskInGb")
+            if raw_disk is None:
+                raw_disk = tpl.get("disk")
+            if raw_disk is None:
+                return None
+            try:
+                return int(raw_disk)
+            except (TypeError, ValueError):
+                return None
+
         try:
             api_key = api_key.strip().strip('\'" ')
             url = "https://api.runpod.io/graphql"
@@ -806,10 +825,16 @@ class RunPodSTTEngine(BaseSTTEngine):
             if rest_template:
                 template = rest_template
                 ports = template.get("ports") or ""
-                if ports == "8000/http" or ("8000/http" in ports and "8000/tcp" not in ports):
-                    print(f"[RunPod Template] Verified template {template_id} exposes 8000/http via REST API v2.")
+                current_disk = _extract_disk_gb(template)
+                ports_ok = ports == "8000/http" or ("8000/http" in ports and "8000/tcp" not in ports)
+                disk_ok = current_disk is None or current_disk >= MIN_TEMPLATE_CONTAINER_DISK_GB
+                if ports_ok and disk_ok:
+                    print(f"[RunPod Template] Verified template {template_id} exposes 8000/http and containerDiskInGb >= {MIN_TEMPLATE_CONTAINER_DISK_GB}GB via REST API v2.")
                     return True
-                print(f"[RunPod Template] Template {template_id} ports '{ports}' via REST API v2 require update; applying via GraphQL mutation...")
+                print(
+                    f"[RunPod Template] Template {template_id} via REST API v2 requires update "
+                    f"(ports='{ports}', containerDiskInGb={current_disk}); applying via GraphQL mutation..."
+                )
             else:
                 # 2. Fallback: Query via Legacy GraphQL
                 url = "https://api.runpod.io/graphql"
@@ -843,12 +868,20 @@ class RunPodSTTEngine(BaseSTTEngine):
                     return False
 
                 ports = template.get("ports") or ""
-                if ports == "8000/http" or ("8000/http" in ports and "8000/tcp" not in ports):
-                    print(f"[RunPod Template] Verified template {template_id} exposes 8000/http via GraphQL.")
+                current_disk = _extract_disk_gb(template)
+                ports_ok = ports == "8000/http" or ("8000/http" in ports and "8000/tcp" not in ports)
+                disk_ok = current_disk is None or current_disk >= MIN_TEMPLATE_CONTAINER_DISK_GB
+                if ports_ok and disk_ok:
+                    print(f"[RunPod Template] Verified template {template_id} exposes 8000/http and containerDiskInGb >= {MIN_TEMPLATE_CONTAINER_DISK_GB}GB via GraphQL.")
                     return True
 
-            fields = [f'id: {json.dumps(template_id)}', 'ports: "8000/http"']
-            for k in ("name", "imageName", "containerDiskInGb", "volumeInGb", "volumeMountPath"):
+            target_disk = max(MIN_TEMPLATE_CONTAINER_DISK_GB, current_disk or 0)
+            fields = [
+                f'id: {json.dumps(template_id)}',
+                'ports: "8000/http"',
+                f"containerDiskInGb: {target_disk}",
+            ]
+            for k in ("name", "imageName", "volumeInGb", "volumeMountPath"):
                 if k in template and template[k] is not None:
                     fields.append(f"{k}: {json.dumps(template[k])}")
             if template.get("dockerArgs") is not None:

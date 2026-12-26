@@ -780,6 +780,38 @@ class RunPodSTTEngine(BaseSTTEngine):
             except (TypeError, ValueError):
                 return None
 
+        def _normalize_ports_str(raw_ports: Any) -> str:
+            if isinstance(raw_ports, list):
+                ports_list = [str(p).strip() for p in raw_ports if p]
+                return ",".join(ports_list)
+            return str(raw_ports or "").strip()
+
+        def _fetch_gql_template(gql_url: str, headers: dict, tpl_id: str) -> Optional[dict]:
+            query = """
+            query PodTemplates {
+              myself {
+                podTemplates {
+                  id
+                  name
+                  imageName
+                  containerDiskInGb
+                  volumeInGb
+                  volumeMountPath
+                  ports
+                  dockerArgs
+                  env {
+                    key
+                    value
+                  }
+                }
+              }
+            }
+            """
+            gql_resp = _runpod_request("POST", gql_url, headers=headers, json_payload={"query": query}, timeout=10.0)
+            gql_res = gql_resp.json()
+            pod_templates = gql_res.get("data", {}).get("myself", {}).get("podTemplates", [])
+            return next((t for t in pod_templates if isinstance(t, dict) and t.get("id") == tpl_id), None)
+
         try:
             api_key = api_key.strip().strip('\'" ')
             url = "https://api.runpod.io/graphql"
@@ -824,73 +856,79 @@ class RunPodSTTEngine(BaseSTTEngine):
 
             if rest_template:
                 template = rest_template
-                ports = template.get("ports") or ""
+                ports_str = _normalize_ports_str(template.get("ports"))
                 current_disk = _extract_disk_gb(template)
-                ports_ok = ports == "8000/http" or ("8000/http" in ports and "8000/tcp" not in ports)
+                ports_ok = ports_str == "8000/http" or ("8000/http" in ports_str and "8000/tcp" not in ports_str)
                 disk_ok = current_disk is None or current_disk >= MIN_TEMPLATE_CONTAINER_DISK_GB
                 if ports_ok and disk_ok:
                     print(f"[RunPod Template] Verified template {template_id} exposes 8000/http and containerDiskInGb >= {MIN_TEMPLATE_CONTAINER_DISK_GB}GB via REST API v2.")
                     return True
                 print(
                     f"[RunPod Template] Template {template_id} via REST API v2 requires update "
-                    f"(ports='{ports}', containerDiskInGb={current_disk}); applying via GraphQL mutation..."
+                    f"(ports='{ports_str}', containerDiskInGb={current_disk}); applying via GraphQL mutation..."
                 )
+                # Hydrate full GraphQL template schema if REST v2 returned REST-shaped fields
+                needs_gql_hydrate = (
+                    ("image" in template and "imageName" not in template)
+                    or ("disk" in template and "containerDiskInGb" not in template)
+                    or ("args" in template and "dockerArgs" not in template)
+                    or isinstance(template.get("env"), dict)
+                    or isinstance(template.get("ports"), list)
+                )
+                if needs_gql_hydrate:
+                    try:
+                        gql_template = _fetch_gql_template(url, v2_headers, template_id)
+                        if gql_template:
+                            template = gql_template
+                            gql_disk = _extract_disk_gb(template)
+                            if gql_disk is not None:
+                                current_disk = gql_disk
+                    except Exception as e:
+                        print(f"[RunPod Template] GraphQL template hydrate failed ({e}); normalizing REST v2 fields...")
             else:
                 # 2. Fallback: Query via Legacy GraphQL
-                url = "https://api.runpod.io/graphql"
-                query = """
-                query PodTemplates {
-                  myself {
-                    podTemplates {
-                      id
-                      name
-                      imageName
-                      containerDiskInGb
-                      volumeInGb
-                      volumeMountPath
-                      ports
-                      dockerArgs
-                      env {
-                        key
-                        value
-                      }
-                    }
-                  }
-                }
-                """
-                resp = _runpod_request("POST", url, headers=v2_headers, json_payload={"query": query}, timeout=10.0)
-                res = resp.json()
-
-                pod_templates = res.get("data", {}).get("myself", {}).get("podTemplates", [])
-                template = next((t for t in pod_templates if isinstance(t, dict) and t.get("id") == template_id), None)
+                template = _fetch_gql_template(url, v2_headers, template_id)
                 if not template:
                     print(f"[RunPod Template] Template {template_id} not found in user account.")
                     return False
 
-                ports = template.get("ports") or ""
+                ports_str = _normalize_ports_str(template.get("ports"))
                 current_disk = _extract_disk_gb(template)
-                ports_ok = ports == "8000/http" or ("8000/http" in ports and "8000/tcp" not in ports)
+                ports_ok = ports_str == "8000/http" or ("8000/http" in ports_str and "8000/tcp" not in ports_str)
                 disk_ok = current_disk is None or current_disk >= MIN_TEMPLATE_CONTAINER_DISK_GB
                 if ports_ok and disk_ok:
                     print(f"[RunPod Template] Verified template {template_id} exposes 8000/http and containerDiskInGb >= {MIN_TEMPLATE_CONTAINER_DISK_GB}GB via GraphQL.")
                     return True
 
             target_disk = max(MIN_TEMPLATE_CONTAINER_DISK_GB, current_disk or 0)
+            image_name = template.get("imageName") or template.get("image")
+            volume_in_gb = template.get("volumeInGb") if template.get("volumeInGb") is not None else 0
+            docker_args = template.get("dockerArgs") if template.get("dockerArgs") is not None else template.get("args")
+
             fields = [
                 f'id: {json.dumps(template_id)}',
                 'ports: "8000/http"',
                 f"containerDiskInGb: {target_disk}",
+                f"volumeInGb: {json.dumps(volume_in_gb)}",
             ]
-            for k in ("name", "imageName", "volumeInGb", "volumeMountPath"):
-                if k in template and template[k] is not None:
-                    fields.append(f"{k}: {json.dumps(template[k])}")
-            if template.get("dockerArgs") is not None:
-                fields.append(f"dockerArgs: {json.dumps(template['dockerArgs'])}")
+            if template.get("name") is not None:
+                fields.append(f"name: {json.dumps(template['name'])}")
+            if image_name is not None:
+                fields.append(f"imageName: {json.dumps(image_name)}")
+            if template.get("volumeMountPath") is not None:
+                fields.append(f"volumeMountPath: {json.dumps(template['volumeMountPath'])}")
+            if docker_args is not None:
+                fields.append(f"dockerArgs: {json.dumps(docker_args)}")
             if template.get("env") is not None:
                 env_items = []
-                for e in template["env"]:
-                    if isinstance(e, dict):
-                        env_items.append(f"{{key: {json.dumps(e.get('key', ''))}, value: {json.dumps(e.get('value', ''))}}}")
+                raw_env = template["env"]
+                if isinstance(raw_env, dict):
+                    for k, v in raw_env.items():
+                        env_items.append(f"{{key: {json.dumps(str(k))}, value: {json.dumps(str(v))}}}")
+                elif isinstance(raw_env, list):
+                    for e in raw_env:
+                        if isinstance(e, dict):
+                            env_items.append(f"{{key: {json.dumps(e.get('key', ''))}, value: {json.dumps(e.get('value', ''))}}}")
                 fields.append(f"env: [{', '.join(env_items)}]")
 
             mutation = f"""
@@ -901,14 +939,23 @@ class RunPodSTTEngine(BaseSTTEngine):
               }}
             }}
             """
-            mut_resp = _runpod_request("POST", url, headers=v2_headers, json_payload={"query": mutation}, timeout=10.0)
+            try:
+                mut_resp = _runpod_request("POST", url, headers=v2_headers, json_payload={"query": mutation}, timeout=10.0)
+            except urllib.error.HTTPError as he:
+                err_body = ""
+                try:
+                    err_body = he.read().decode("utf-8", errors="replace")
+                except Exception:
+                    pass
+                print(f"[RunPod Template] GraphQL saveTemplate failed with HTTP {he.code}: {err_body}")
+                return False
             mut_res = mut_resp.json()
 
             if "errors" in mut_res:
                 print(f"[RunPod Template] Error updating template {template_id}: {mut_res['errors']}")
                 return False
 
-            print(f"[RunPod Template] Auto-configured template {template_id} to expose 8000/http for Cloudflare proxy support.")
+            print(f"[RunPod Template] Auto-configured template {template_id} to expose 8000/http and containerDiskInGb={target_disk}GB.")
             return True
         except Exception as e:
             print(f"[RunPod Template] Warning: Could not verify/update template {template_id}: {e}")

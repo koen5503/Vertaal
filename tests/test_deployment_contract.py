@@ -709,6 +709,71 @@ class TestDeploymentContract(unittest.TestCase):
             self.assertIn("containerDiskInGb: 40", disk_upgrade_mutations[0])
             self.assertIn('ports: "8000/http"', disk_upgrade_mutations[0])
 
+        # 2c. Exact RunPod REST v2 JSON shape (ports as list, disk=20, image, args, env as dict) -> hydrates/normalizes to valid GraphQL saveTemplate
+        rest_v2_live_shape = {
+            "id": "q1w7juynsy",
+            "name": "ondertitels",
+            "image": "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04",
+            "disk": 20,
+            "ports": ["8000/http"],
+            "args": "bash -c 'bash /workspace/boot.sh'",
+            "env": {"MAX_RUN_TIME_SEC": "7200", "WHISPER_MODEL": "large-v3"},
+        }
+        live_shape_gql_queries = []
+        live_shape_mutations = []
+
+        def router_rest_v2_live_shape(req, timeout=10.0):
+            mock_r = MagicMock()
+            mock_r.status = 200
+            mock_r.headers = {}
+            if "/v2/templates" in req.full_url:
+                mock_r.read.return_value = json.dumps(rest_v2_live_shape).encode("utf-8")
+            else:
+                body = json.loads(req.data.decode("utf-8"))
+                if "podTemplates" in body["query"]:
+                    live_shape_gql_queries.append(body["query"])
+                    # Simulate GraphQL hydrate returning empty so REST v2 normalization path is also exercised
+                    mock_r.read.return_value = json.dumps({"data": {"myself": {"podTemplates": []}}}).encode("utf-8")
+                else:
+                    live_shape_mutations.append(body["query"])
+                    mock_r.read.return_value = json.dumps(gql_mut_resp).encode("utf-8")
+            mock_r.__enter__.return_value = mock_r
+            return mock_r
+
+        with patch("urllib.request.urlopen", side_effect=router_rest_v2_live_shape):
+            self.assertTrue(stt.ensure_template_http_ports("test-key", "q1w7juynsy"))
+            self.assertEqual(len(live_shape_gql_queries), 1)
+            self.assertEqual(len(live_shape_mutations), 1)
+            mut = live_shape_mutations[0]
+            self.assertIn('imageName: "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"', mut)
+            self.assertIn("containerDiskInGb: 40", mut)
+            self.assertIn("volumeInGb: 0", mut)
+            self.assertIn('dockerArgs: "bash -c \'bash /workspace/boot.sh\'"', mut)
+            self.assertIn('ports: "8000/http"', mut)
+            self.assertIn('{key: "MAX_RUN_TIME_SEC", value: "7200"}', mut)
+            self.assertIn('{key: "WHISPER_MODEL", value: "large-v3"}', mut)
+
+        # 2d. Exact RunPod REST v2 JSON shape with ports=["8000/http"] and disk=40 -> returns True without calling GraphQL
+        rest_v2_ok_calls = []
+
+        def router_rest_v2_ok(req, timeout=10.0):
+            rest_v2_ok_calls.append(req.full_url)
+            mock_r = MagicMock()
+            mock_r.status = 200
+            mock_r.headers = {}
+            mock_r.read.return_value = json.dumps({
+                **rest_v2_live_shape,
+                "disk": 40,
+            }).encode("utf-8")
+            mock_r.__enter__.return_value = mock_r
+            return mock_r
+
+        with patch("urllib.request.urlopen", side_effect=router_rest_v2_ok):
+            self.assertTrue(stt.ensure_template_http_ports("test-key", "q1w7juynsy"))
+            self.assertEqual(len(rest_v2_ok_calls), 1)
+            self.assertIn("/v2/templates/q1w7juynsy", rest_v2_ok_calls[0])
+            self.assertFalse(any("graphql" in u for u in rest_v2_ok_calls))
+
         # 3. Exception guard: unexpected error never throws
         def crashing_urlopen(req, timeout=10.0):
             raise OSError("Network connection lost")

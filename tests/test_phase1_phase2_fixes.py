@@ -119,6 +119,18 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         for term in ("Mary", "Gabriel", "Congregation", "Мария", "Гавриил", "служение", "مریم", "جبرئیل", "محصول"):
             self.assertIn(term, prompt, f"Expected biblical/church term '{term}' in system prompt")
 
+        # Prayer petitions, false-friend idioms, local proper names, Russian prayer vs congregation register, and Russian preposition guard
+        for target_lang in ("English", "Russian"):
+            p = build_translation_system_prompt("Dutch", target_lang)
+            self.assertNotIn("literal", p.lower())
+            self.assertIn("Wilt u", p)
+            self.assertIn("Schootskwartier", p)
+            self.assertIn("Schootse Kerk", p)
+            self.assertIn("iemand aanschieten", p)
+            self.assertIn("Ты", p)
+            self.assertIn("вы", p)
+            self.assertIn("беременная от Иисуса", p)
+
         # Short context appended to system prompt
         prompt_ctx = build_translation_system_prompt("Dutch", "English", prev_context="Het gaat er niet om dat het")
         self.assertIn('READ-ONLY BACKGROUND (previous context — DO NOT translate or repeat this in your output): "Het gaat er niet om dat het"', prompt_ctx)

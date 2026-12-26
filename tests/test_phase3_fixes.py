@@ -124,9 +124,11 @@ class TestPhase3Fixes(unittest.TestCase):
             "Gabriël", "de engel", "Matteüs", "Lucas", "Johannes", "Samuël", "Hanna", "Elisabeth",
             "Heilige Geest", "Messias", "Redder", "barmhartigheid", "begenadigde",
             "biddend", "ondertrouw", "voorwendselen", "machtsmisbruik",
+            "Schootse Kerk", "Schootskwartier", "collecte", "keycord", "Jesaja", "Micha", "Red een Kind",
         ]
         for term in required_terms:
             self.assertIn(term, entries, f"Required term '{term}' missing from SpGlos.txt")
+        self.assertNotIn("lijden", lowered, "Biased term 'lijden' must be excluded from SpGlos.txt")
         self.assertLessEqual(len(raw), 450, f"SpGlos.txt too long ({len(raw)} chars > 450)")
         est_tokens = len(raw.split()) * 2
         self.assertLessEqual(est_tokens, 150, f"SpGlos.txt estimated tokens too high ({est_tokens} > 150)")

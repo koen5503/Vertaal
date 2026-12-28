@@ -432,6 +432,24 @@ class TestFase1QualityImprovements(unittest.TestCase):
             self.assertIn("manger", prompt)
             self.assertIn("ясли", prompt)
 
+    def test_runpod_engine_imports_any_and_ensure_template_http_ports_succeeds(self):
+        """Regression test: core.stt.runpod_engine imports typing.Any so ensure_template_http_ports works on Python 3.11/3.12."""
+        import core.stt.runpod_engine as runpod_mod
+
+        self.assertTrue(hasattr(runpod_mod, "Any"), "core.stt.runpod_engine must import Any from typing")
+        stt = runpod_mod.RunPodSTTEngine(engine=MagicMock())
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "id": "tmpl-any-check",
+            "ports": ["8000/http"],
+            "disk": 40,
+        }
+        with patch.object(runpod_mod, "_runpod_request", return_value=mock_resp) as mock_req:
+            ok = stt.ensure_template_http_ports("fake-key", "tmpl-any-check")
+        self.assertTrue(ok)
+        mock_req.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

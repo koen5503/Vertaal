@@ -12,7 +12,7 @@ import string
 import time
 import urllib.error
 import urllib.request
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     import numpy as np

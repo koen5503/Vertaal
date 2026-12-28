@@ -652,6 +652,66 @@ class RunPodSTTEngine(BaseSTTEngine):
             print(f"[RunPod] GraphQL fallback failed: {gql_err}")
             return []
 
+    def get_pod_http_base_url(self) -> Optional[str]:
+        """Return https://<pod_id>-8000.proxy.runpod.net base URL if a RunPod pod is active/known."""
+        if self.active_pod_id:
+            return f"https://{self.active_pod_id}-8000.proxy.runpod.net"
+        proxy = getattr(self, "proxy_url", None) or os.getenv("RUNPOD_WSS_URL", "").strip()
+        if proxy:
+            http_url = re.sub(r"^wss://", "https://", proxy)
+            http_url = re.sub(r"^ws://", "http://", http_url)
+            http_url = re.sub(r"/stream/?$", "", http_url)
+            return http_url.rstrip("/")
+        return None
+
+    async def extract_glossary_from_pod(
+        self,
+        liturgy_text: str,
+        base_glossary: str = "",
+        max_terms: int = 15,
+    ) -> Optional[List[str]]:
+        """Call POST /extract-glossary on the active RunPod pod to extract terms with gemma3:12b."""
+        base_url = self.get_pod_http_base_url()
+        if not base_url or not liturgy_text:
+            return None
+
+        url = f"{base_url}/extract-glossary"
+        payload = {
+            "liturgy_text": liturgy_text,
+            "base_glossary": base_glossary,
+            "max_terms": max_terms,
+        }
+
+        def _post():
+            resp = _runpod_request("POST", url, json_payload=payload, timeout=15.0)
+            status = getattr(resp, "status_code", getattr(resp, "status", 200))
+            if status == 200:
+                data = resp.json()
+                terms = data.get("terms")
+                if isinstance(terms, list):
+                    return [str(t).strip() for t in terms if str(t).strip()]
+            return None
+
+        try:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(None, _post)
+        except Exception as e:
+            print(f"[RunPod Glossary] Pod /extract-glossary not ready or failed ({e}); keeping fallback terms.")
+            return None
+
+    async def _sync_pending_liturgy_on_connect(self) -> None:
+        """Automatically upgrade provisional liturgy fallback terms via RunPod once connected."""
+        if not self.engine or not getattr(self.engine, "liturgy_pending_pod_extraction", False):
+            return
+        liturgy_text = getattr(self.engine, "liturgy_text", "")
+        if not liturgy_text:
+            return
+        base_glossary = getattr(self.engine, "base_glossary_text", "")
+        terms = await self.extract_glossary_from_pod(liturgy_text, base_glossary=base_glossary, max_terms=15)
+        if terms:
+            self.engine.set_extra_glossary_terms(terms, source="ollama", pending_pod=False)
+            print(f"[RunPod Glossary] Auto-upgraded liturgy glossary to {len(terms)} gemma3:12b terms and queued live config sync.")
+
     def discover_runpod_url(self) -> Optional[str]:
         """Auto-discover running RunPod endpoint via REST API v2 with GraphQL fallback."""
         api_key = os.getenv("RUNPOD_API_KEY")
@@ -1677,6 +1737,10 @@ class RunPodSTTEngine(BaseSTTEngine):
                         "glossary_phrases": list(_glos_phrases) if isinstance(_glos_phrases, (list, tuple)) else [],
                     }))
                     print(f"[RunPod] Connected & Session timer reset ({int(self.engine.initial_session_window_minutes)}m sliding window started).")
+
+                    # If user uploaded a liturgy while pod was still booting, upgrade via gemma3:12b automatically now
+                    if getattr(self.engine, "liturgy_pending_pod_extraction", False) and getattr(self.engine, "liturgy_text", ""):
+                        asyncio.create_task(self._sync_pending_liturgy_on_connect())
 
                     async def ws_receiver():
                         try:

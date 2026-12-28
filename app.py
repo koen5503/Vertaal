@@ -5,6 +5,7 @@ and the modular core transcription and translation engines.
 """
 
 import asyncio
+import base64
 import json
 import multiprocessing
 import os
@@ -17,8 +18,8 @@ import urllib.request
 import webbrowser
 from typing import List
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from core import (
     AudioStream,
@@ -26,6 +27,7 @@ from core import (
     load_environment,
     resource_path,
 )
+from core.glossary import extract_text_from_pdf_bytes, parse_glossary_terms
 
 # Initialize environment configuration
 load_environment()
@@ -203,6 +205,72 @@ async def get_telemetry():
         return HTMLResponse(content=f"Error loading telemetry.html: {e}", status_code=500)
 
 
+@app.get("/api/liturgy/status")
+async def get_liturgy_status():
+    return engine.get_liturgy_status()
+
+
+@app.post("/api/liturgy/upload")
+async def upload_liturgy(request: Request):
+    """Accept a KerkBeamer PDF (multipart or base64 JSON) or plain liturgy text and activate dynamic glossary."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    liturgy_text = ""
+    filename = ""
+
+    try:
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            upload_file = form.get("file")
+            if upload_file is not None and hasattr(upload_file, "read"):
+                filename = getattr(upload_file, "filename", "") or "liturgie.pdf"
+                raw_bytes = await upload_file.read()
+                if filename.lower().endswith(".pdf") or raw_bytes[:4] == b"%PDF":
+                    liturgy_text = extract_text_from_pdf_bytes(raw_bytes)
+                else:
+                    liturgy_text = raw_bytes.decode("utf-8", errors="replace")
+            if not liturgy_text and form.get("liturgy_text"):
+                liturgy_text = str(form.get("liturgy_text"))
+        else:
+            body = await request.json()
+            filename = str(body.get("filename") or "")
+            if body.get("pdf_base64"):
+                raw_bytes = base64.b64decode(body["pdf_base64"])
+                liturgy_text = extract_text_from_pdf_bytes(raw_bytes)
+            elif body.get("liturgy_text"):
+                liturgy_text = str(body.get("liturgy_text"))
+    except RuntimeError as e:
+        return JSONResponse(status_code=503, content={"status": "error", "error": str(e)})
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"status": "error", "error": f"Kon liturgie niet lezen: {e}"})
+
+    if not liturgy_text.strip():
+        return JSONResponse(status_code=400, content={"status": "error", "error": "Geen tekst gevonden in PDF of liturgie-invoer."})
+
+    status = await engine.process_liturgy(liturgy_text, filename=filename)
+    return {"status": "ok", **status}
+
+
+@app.post("/api/liturgy/terms")
+async def update_liturgy_terms(request: Request):
+    """Manually update or clear the active dynamic liturgy glossary terms."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"status": "error", "error": "Ongeldige JSON-invoer."})
+
+    if body.get("clear"):
+        status = engine.clear_extra_glossary_terms()
+        return {"status": "ok", **status}
+
+    if isinstance(body.get("terms"), list):
+        terms = [str(t).strip() for t in body["terms"] if str(t).strip()]
+    else:
+        terms = parse_glossary_terms(str(body.get("terms_text") or ""))
+
+    status = engine.set_extra_glossary_terms(terms, source="manual", pending_pod=False)
+    return {"status": "ok", **status}
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await manager.connect(websocket)
@@ -221,6 +289,8 @@ async def websocket_endpoint(websocket: WebSocket):
         })
         if hasattr(engine, "get_telemetry_snapshot"):
             await websocket.send_json(engine.get_telemetry_snapshot())
+        if hasattr(engine, "get_liturgy_status"):
+            await websocket.send_json(engine.get_liturgy_status())
         while True:
             data = await websocket.receive_text()
             try:

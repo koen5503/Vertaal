@@ -94,7 +94,7 @@ sync_repo_file "runpod_server.py" "/workspace/app/runpod_server.py" & sync_pids+
 sync_repo_file "requirements-pod.txt" "/workspace/app/requirements-pod.txt" & sync_pids+=($!)
 
 mkdir -p /workspace/app/core /workspace/app/core/stt
-for core_file in core/__init__.py core/engine.py core/translation.py core/audio.py core/utils.py core/stt/__init__.py core/stt/base.py core/stt/cloud_engine.py core/stt/local_engine.py core/stt/runpod_engine.py; do
+for core_file in core/__init__.py core/engine.py core/glossary.py core/translation.py core/audio.py core/utils.py core/stt/__init__.py core/stt/base.py core/stt/cloud_engine.py core/stt/local_engine.py core/stt/runpod_engine.py; do
     sync_repo_file "$core_file" "/workspace/app/$core_file" & sync_pids+=($!)
 done
 for spid in "${sync_pids[@]}"; do

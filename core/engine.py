@@ -6,6 +6,12 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 from core.audio import AudioStream
+from core.glossary import (
+    MAX_GLOSSARY_CHARS,
+    deduplicate_against_base,
+    extract_glossary_fallback,
+    merge_glossary_text,
+)
 from core.stt.cloud_engine import CloudSTTEngine
 from core.stt.local_engine import LocalSTTEngine
 from core.stt.runpod_engine import RunPodSTTEngine
@@ -70,14 +76,23 @@ class TranscriptionEngine:
         self.last_transcript = ""
 
         # Load glossary if exists
+        self.base_glossary_text = ""
+        self.base_glossary_phrases: List[str] = []
+        self.extra_glossary_terms: List[str] = []
+        self.liturgy_text: str = ""
+        self.liturgy_filename: str = ""
+        self.liturgy_source: str = "none"
+        self.liturgy_pending_pod_extraction: bool = False
         self.glossary_text = ""
         self.glossary_phrases: List[str] = []
         glos_path = resource_path("SpGlos.txt")
         if os.path.exists(glos_path):
             try:
                 with open(glos_path, "r", encoding="utf-8") as f:
-                    self.glossary_text = f.read().strip()
-                    self.glossary_phrases = [p.strip() for p in self.glossary_text.split(",") if p.strip()]
+                    self.base_glossary_text = f.read().strip()
+                    self.base_glossary_phrases = [p.strip() for p in self.base_glossary_text.split(",") if p.strip()]
+                    self.glossary_text = self.base_glossary_text
+                    self.glossary_phrases = list(self.base_glossary_phrases)
                     print(f"Loaded glossary from {glos_path}: {len(self.glossary_phrases)} phrases")
             except Exception as e:
                 print(f"Notice: Could not read glossary file {glos_path}: {e}")
@@ -104,6 +119,83 @@ class TranscriptionEngine:
             self.stt_engine = RunPodSTTEngine(self)
         else:
             self.stt_engine = LocalSTTEngine(self)
+
+    # --- Dynamic Liturgy Glossary Management ---
+
+    def get_liturgy_status(self) -> dict:
+        """Return current dynamic liturgy glossary state for UI badge & API."""
+        return {
+            "type": "liturgy_status",
+            "active": bool(self.extra_glossary_terms),
+            "count": len(self.extra_glossary_terms),
+            "terms": list(self.extra_glossary_terms),
+            "source": self.liturgy_source,
+            "filename": self.liturgy_filename,
+            "pending_pod_extraction": self.liturgy_pending_pod_extraction,
+            "total_glossary_chars": len(self.glossary_text),
+        }
+
+    def set_extra_glossary_terms(self, terms: List[str], source: str = "manual", pending_pod: Optional[bool] = None) -> dict:
+        """Apply extra liturgy terms on top of SpGlos.txt (within 620-char budget) and mark RunPod config dirty."""
+        deduped = deduplicate_against_base(terms, base_glossary_text=self.base_glossary_text, max_terms=15)
+        self.extra_glossary_terms = deduped
+        self.liturgy_source = source if deduped else "none"
+        if pending_pod is not None:
+            self.liturgy_pending_pod_extraction = pending_pod
+        elif source == "manual":
+            self.liturgy_pending_pod_extraction = False
+
+        merged_text, merged_phrases = merge_glossary_text(
+            self.base_glossary_text,
+            self.extra_glossary_terms,
+            max_chars=MAX_GLOSSARY_CHARS,
+        )
+        self.glossary_text = merged_text
+        self.glossary_phrases = merged_phrases
+
+        if hasattr(self.stt_engine, "config_dirty"):
+            self.stt_engine.config_dirty = True
+
+        status = self.get_liturgy_status()
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self.broadcast(status))
+        except RuntimeError:
+            pass
+        return status
+
+    def clear_extra_glossary_terms(self) -> dict:
+        """Clear dynamic liturgy terms and restore base SpGlos.txt."""
+        self.liturgy_text = ""
+        self.liturgy_filename = ""
+        self.liturgy_pending_pod_extraction = False
+        return self.set_extra_glossary_terms([], source="none", pending_pod=False)
+
+    async def process_liturgy(self, liturgy_text: str, filename: str = "") -> dict:
+        """Process uploaded liturgy text/PDF: activate fallback immediately, then upgrade via RunPod if ready."""
+        clean_text = (liturgy_text or "").strip()
+        if not clean_text:
+            return self.clear_extra_glossary_terms()
+
+        self.liturgy_text = clean_text
+        self.liturgy_filename = filename
+
+        # 1. Immediate local fallback (<5ms) so terms are active right away
+        fallback_terms = extract_glossary_fallback(clean_text, base_glossary_text=self.base_glossary_text, max_terms=12)
+        is_runpod = hasattr(self.stt_engine, "extract_glossary_from_pod")
+        self.set_extra_glossary_terms(fallback_terms, source="fallback", pending_pod=is_runpod)
+
+        # 2. If RunPod pod is already running & reachable, upgrade immediately via gemma3:12b
+        if is_runpod:
+            pod_terms = await self.stt_engine.extract_glossary_from_pod(
+                clean_text,
+                base_glossary=self.base_glossary_text,
+                max_terms=15,
+            )
+            if pod_terms:
+                return self.set_extra_glossary_terms(pod_terms, source="ollama", pending_pod=False)
+
+        return self.get_liturgy_status()
 
     # --- Dynamic Sliding Session Timer ---
 

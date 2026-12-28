@@ -151,6 +151,78 @@
         ::-webkit-scrollbar-thumb:hover {
             background: #aaa;
         }
+
+        /* Compact Liturgy Glossary Controls */
+        .liturgy-bar {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .liturgy-btn {
+            background: #f0f4ff;
+            color: #1e40af;
+            border: 1px solid #93c5fd;
+            padding: 5px 10px;
+            border-radius: 4px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .liturgy-btn:hover,
+        .liturgy-btn.drag-over {
+            background: #dbeafe;
+            border-color: #2563eb;
+        }
+
+        .liturgy-badge {
+            display: none;
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #28a745;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .liturgy-popover {
+            display: none;
+            position: absolute;
+            top: calc(100% + 8px);
+            left: 0;
+            z-index: 1000;
+            width: 340px;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+            padding: 12px;
+        }
+
+        .liturgy-popover textarea {
+            width: 100%;
+            box-sizing: border-box;
+            min-height: 74px;
+            border: 1px solid #cbd5e1;
+            border-radius: 4px;
+            padding: 6px 8px;
+            font-family: inherit;
+            font-size: 0.85rem;
+            resize: vertical;
+        }
+
+        .liturgy-popover-actions {
+            margin-top: 8px;
+            display: flex;
+            justify-content: flex-end;
+            gap: 6px;
+        }
     </style>
 </head>
 
@@ -160,6 +232,36 @@
         <div style="margin-left: 20px; display: flex; gap: 8px; align-items: center;">
             <a href="/live" target="_blank" style="color: var(--accent-color); text-decoration: none; font-weight: bold; font-size: 0.9rem; background: #e7f3ff; padding: 5px 12px; border-radius: 4px; border: 1px solid var(--accent-color);">👁 Open Viewer</a>
             <a href="/telemetry" class="telemetry-btn" style="color: #28a745; text-decoration: none; font-weight: bold; font-size: 0.9rem; background: #e8f5e9; padding: 5px 12px; border-radius: 4px; border: 1px solid #28a745;" title="Telemetrie Dashboard">📊 Telemetrie</a>
+
+            <div class="liturgy-bar" id="liturgy-bar">
+                <input type="file" id="liturgy-pdf-input" accept=".pdf,application/pdf" style="display: none;">
+                <button type="button" id="liturgy-pdf-btn" class="liturgy-btn" title="Importeer KerkBeamer PDF (klik of sleep PDF hierheen)">📄 Liturgie PDF</button>
+                <button type="button" id="liturgy-text-toggle" class="liturgy-btn" title="Plak korte agenda-liturgie">+ Liturgie</button>
+                <button type="button" id="liturgy-badge" class="liturgy-badge" title="Klik om actieve liturgie-termen te bekijken of aan te passen">✓ 0 termen actief</button>
+
+                <div id="liturgy-text-popover" class="liturgy-popover">
+                    <div style="font-weight: 600; font-size: 0.88rem; margin-bottom: 6px;">Korte agenda-liturgie plakken</div>
+                    <textarea id="liturgy-textarea" placeholder="Bijv. Voorganger: ds. Van der Ham · Schriftlezing: Johannes 1:19–29 · Thema: Zie het Lam van God"></textarea>
+                    <div id="liturgy-error-msg" style="display:none; color:#b91c1c; font-size:0.8rem; margin-top:4px;"></div>
+                    <div class="liturgy-popover-actions">
+                        <button type="button" id="liturgy-text-cancel" style="background:#e5e7eb;color:#111;border:none;padding:4px 10px;border-radius:4px;cursor:pointer;">Sluiten</button>
+                        <button type="button" id="liturgy-text-apply" style="background:#007bff;color:#fff;border:none;padding:4px 10px;border-radius:4px;cursor:pointer;">Toepassen</button>
+                    </div>
+                </div>
+
+                <div id="liturgy-terms-popover" class="liturgy-popover">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <span style="font-weight: 600; font-size: 0.88rem;">Actieve liturgie-termen</span>
+                        <span id="liturgy-source-tag" style="font-size:0.75rem; color:#475569;"></span>
+                    </div>
+                    <textarea id="liturgy-terms-editor" placeholder="Komma-gescheiden termen..."></textarea>
+                    <div class="liturgy-popover-actions">
+                        <button type="button" id="liturgy-terms-clear" style="background:#fee2e2;color:#991b1b;border:none;padding:4px 10px;border-radius:4px;cursor:pointer;">Wissen</button>
+                        <button type="button" id="liturgy-terms-close" style="background:#e5e7eb;color:#111;border:none;padding:4px 10px;border-radius:4px;cursor:pointer;">Sluiten</button>
+                        <button type="button" id="liturgy-terms-save" style="background:#28a745;color:#fff;border:none;padding:4px 10px;border-radius:4px;cursor:pointer;">Opslaan</button>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <div class="controls">
@@ -313,6 +415,8 @@
                     // Log scale approx: 
                     const pct = Math.min(100, Math.max(0, (data.rms / 2000) * 100));
                     document.getElementById('volume-level').style.width = pct + '%';
+                } else if (data.type === 'liturgy_status') {
+                    renderLiturgyStatus(data);
                 } else {
                     handleMessage(data);
                 }
@@ -627,6 +731,151 @@
                 });
             }
         }
+
+        // --- Dynamic Liturgy Glossary UI ---
+        const liturgyPdfInput = document.getElementById('liturgy-pdf-input');
+        const liturgyPdfBtn = document.getElementById('liturgy-pdf-btn');
+        const liturgyTextToggle = document.getElementById('liturgy-text-toggle');
+        const liturgyBadge = document.getElementById('liturgy-badge');
+        const liturgyTextPopover = document.getElementById('liturgy-text-popover');
+        const liturgyTermsPopover = document.getElementById('liturgy-terms-popover');
+        const liturgyTextarea = document.getElementById('liturgy-textarea');
+        const liturgyErrorMsg = document.getElementById('liturgy-error-msg');
+        const liturgyTermsEditor = document.getElementById('liturgy-terms-editor');
+        const liturgySourceTag = document.getElementById('liturgy-source-tag');
+
+        function renderLiturgyStatus(st) {
+            if (!st) return;
+            const terms = Array.isArray(st.terms) ? st.terms : [];
+            const count = typeof st.count === 'number' ? st.count : terms.length;
+            if (count > 0) {
+                liturgyBadge.style.display = 'inline-block';
+                liturgyBadge.textContent = `✓ ${count} termen actief`;
+                const srcMap = { ollama: 'gemma3:12b', fallback: 'lokaal (wacht op pod)', manual: 'handmatig' };
+                liturgySourceTag.textContent = srcMap[st.source] || st.source || '';
+                liturgyTermsEditor.value = terms.join(', ');
+            } else {
+                liturgyBadge.style.display = 'none';
+                liturgyTermsEditor.value = '';
+                liturgySourceTag.textContent = '';
+            }
+        }
+
+        function showLiturgyError(msg) {
+            liturgyErrorMsg.textContent = msg || '';
+            liturgyErrorMsg.style.display = msg ? 'block' : 'none';
+        }
+
+        async function uploadLiturgyPdfFile(file) {
+            if (!file) return;
+            liturgyPdfBtn.textContent = '⏳ Bezig...';
+            liturgyPdfBtn.disabled = true;
+            try {
+                const buf = await file.arrayBuffer();
+                let binary = '';
+                const bytes = new Uint8Array(buf);
+                for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+                const pdfBase64 = btoa(binary);
+                const resp = await fetch('/api/liturgy/upload', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filename: file.name, pdf_base64: pdfBase64 })
+                });
+                const data = await resp.json();
+                if (!resp.ok || data.status === 'error') {
+                    alert(data.error || 'Fout bij inlezen van PDF.');
+                } else {
+                    renderLiturgyStatus(data);
+                }
+            } catch (e) {
+                alert('Kon PDF niet uploaden: ' + e);
+            } finally {
+                liturgyPdfBtn.textContent = '📄 Liturgie PDF';
+                liturgyPdfBtn.disabled = false;
+                liturgyPdfInput.value = '';
+            }
+        }
+
+        liturgyPdfBtn.addEventListener('click', () => liturgyPdfInput.click());
+        liturgyPdfInput.addEventListener('change', (e) => {
+            if (e.target.files && e.target.files[0]) uploadLiturgyPdfFile(e.target.files[0]);
+        });
+        liturgyPdfBtn.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            liturgyPdfBtn.classList.add('drag-over');
+        });
+        liturgyPdfBtn.addEventListener('dragleave', () => liturgyPdfBtn.classList.remove('drag-over'));
+        liturgyPdfBtn.addEventListener('drop', (e) => {
+            e.preventDefault();
+            liturgyPdfBtn.classList.remove('drag-over');
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+                uploadLiturgyPdfFile(e.dataTransfer.files[0]);
+            }
+        });
+
+        liturgyTextToggle.addEventListener('click', () => {
+            liturgyTermsPopover.style.display = 'none';
+            showLiturgyError('');
+            liturgyTextPopover.style.display = liturgyTextPopover.style.display === 'block' ? 'none' : 'block';
+        });
+        document.getElementById('liturgy-text-cancel').addEventListener('click', () => {
+            liturgyTextPopover.style.display = 'none';
+        });
+        document.getElementById('liturgy-text-apply').addEventListener('click', async () => {
+            const text = liturgyTextarea.value.trim();
+            if (!text) { showLiturgyError('Plak eerst een korte liturgie.'); return; }
+            showLiturgyError('');
+            try {
+                const resp = await fetch('/api/liturgy/upload', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ liturgy_text: text })
+                });
+                const data = await resp.json();
+                if (!resp.ok || data.status === 'error') {
+                    showLiturgyError(data.error || 'Fout bij verwerken.');
+                } else {
+                    renderLiturgyStatus(data);
+                    liturgyTextPopover.style.display = 'none';
+                }
+            } catch (e) {
+                showLiturgyError('Verbindingsfout: ' + e);
+            }
+        });
+
+        liturgyBadge.addEventListener('click', () => {
+            liturgyTextPopover.style.display = 'none';
+            liturgyTermsPopover.style.display = liturgyTermsPopover.style.display === 'block' ? 'none' : 'block';
+        });
+        document.getElementById('liturgy-terms-close').addEventListener('click', () => {
+            liturgyTermsPopover.style.display = 'none';
+        });
+        document.getElementById('liturgy-terms-save').addEventListener('click', async () => {
+            const resp = await fetch('/api/liturgy/terms', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ terms_text: liturgyTermsEditor.value })
+            });
+            const data = await resp.json();
+            if (resp.ok) {
+                renderLiturgyStatus(data);
+                liturgyTermsPopover.style.display = 'none';
+            }
+        });
+        document.getElementById('liturgy-terms-clear').addEventListener('click', async () => {
+            const resp = await fetch('/api/liturgy/terms', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ clear: true })
+            });
+            const data = await resp.json();
+            if (resp.ok) {
+                renderLiturgyStatus(data);
+                liturgyTermsPopover.style.display = 'none';
+            }
+        });
+
+        fetch('/api/liturgy/status').then(r => r.json()).then(renderLiturgyStatus).catch(() => {});
 
         // Initialize connection
         connect();

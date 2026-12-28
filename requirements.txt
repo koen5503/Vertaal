@@ -9,6 +9,8 @@ pyaudio
 websockets
 python-dotenv
 zeroconf
+pypdf
+python-multipart
 
 # Local Pipeline (Apple Silicon)
 mlx-whisper; sys_platform == 'darwin'

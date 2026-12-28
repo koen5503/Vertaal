@@ -36,6 +36,75 @@ from core.translation import (
     is_expansion_anomaly,
     LANG_NAMES,
 )
+try:
+    from core.glossary import (
+        MAX_GLOSSARY_CHARS,
+        deduplicate_against_base as _deduplicate_glossary_terms,
+        extract_glossary_fallback as _extract_glossary_fallback,
+        parse_glossary_terms as _parse_glossary_terms,
+        truncate_glossary_text as _truncate_glossary_text,
+    )
+except ImportError:
+    MAX_GLOSSARY_CHARS = 620
+
+    def _truncate_glossary_text(glossary_text: str, max_chars: int = MAX_GLOSSARY_CHARS) -> str:
+        text = (glossary_text or "").strip()
+        if len(text) <= max_chars:
+            return text
+        parts = [p.strip() for p in text.split(",") if p.strip()]
+        kept: List[str] = []
+        total = 0
+        for part in parts:
+            sep = 2 if kept else 0
+            if total + sep + len(part) <= max_chars:
+                kept.append(part)
+                total += sep + len(part)
+            else:
+                break
+        if kept:
+            return ", ".join(kept)
+        cut = text[:max_chars]
+        last_space = cut.rfind(" ")
+        return cut[:last_space].strip(" ,") if last_space > 0 else cut.strip(" ,")
+
+    def _parse_glossary_terms(raw_text: str) -> List[str]:
+        if not raw_text:
+            return []
+        cleaned = re.sub(r"```[a-zA-Z]*", "", raw_text.strip()).replace("```", "")
+        terms: List[str] = []
+        seen = set()
+        for part in re.split(r"[,;\n]+", cleaned):
+            item = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", part).strip().strip("\"'`()[]{}<>.: ")
+            if not item or len(item) < 2 or len(item) > 50 or re.fullmatch(r"[\d\s:.\-/]+", item):
+                continue
+            low = item.lower()
+            if low not in seen:
+                seen.add(low)
+                terms.append(item)
+        return terms
+
+    def _deduplicate_glossary_terms(extra_terms: List[str], base_glossary_text: str = "", max_terms: int = 15) -> List[str]:
+        noise = {"welkom", "collecte", "liedboek", "psalm", "vers", "amen", "liturgie", "zondag", "dienst", "kerk"}
+        base_set = {t.strip().lower() for t in (base_glossary_text or "").split(",") if t.strip()}
+        result: List[str] = []
+        seen = set(base_set)
+        for t in extra_terms:
+            c = t.strip()
+            low = c.lower()
+            if not c or low in seen or low in noise:
+                continue
+            seen.add(low)
+            result.append(c)
+            if len(result) >= max_terms:
+                break
+        return result
+
+    def _extract_glossary_fallback(liturgy_text: str, base_glossary_text: str = "", max_terms: int = 12) -> List[str]:
+        if not liturgy_text:
+            return []
+        cands = re.findall(r"(?<=[a-zà-ÿ0-9,;:\(\)\-]\s)([A-ZÀ-Ý][a-zà-ÿëïöüéèêáàâóòôúùûç'-]{2,}(?:\s+(?:de|der|den|van|het)\s+[A-ZÀ-Ý][a-zà-ÿëïöüéèêáàâóòôúùûç'-]{2,})?)", liturgy_text)
+        cands += re.findall(r"\b[A-Za-zÀ-ÿ][a-zà-ÿëïöüéèêáàâóòôúùûç'-]{9,}\b", liturgy_text)
+        return _deduplicate_glossary_terms(cands, base_glossary_text=base_glossary_text, max_terms=max_terms)
 
 app = FastAPI()
 
@@ -226,6 +295,66 @@ async def api_reset_timer():
     reset_session_timer("HTTP API call")
     return {"status": "ok", "message": f"Timer reset. Next shutdown in {MAX_RUN_TIME/60:.1f} minutes."}
 
+
+@app.post("/extract-glossary")
+async def api_extract_glossary(payload: dict):
+    """Extract up to max_terms ASR-sensitive Dutch church/Bible terms from a liturgy using gemma3:12b, with local fallback."""
+    liturgy_text = str(payload.get("liturgy_text") or "").strip()
+    base_glossary = str(payload.get("base_glossary") or "").strip()
+    try:
+        max_terms = max(1, min(20, int(payload.get("max_terms", 15))))
+    except (TypeError, ValueError):
+        max_terms = 15
+
+    if not liturgy_text:
+        return {"status": "ok", "source": "empty", "terms": []}
+
+    reset_session_timer("Glossary extraction API call")
+    # Keep prompt compact even for full KerkBeamer PDFs
+    clipped_liturgy = liturgy_text[:6000]
+    system_prompt = (
+        "Je bent een strikte Nederlandse terminologie-extractor voor spraakherkenning (Whisper) in een kerkdienst.\n"
+        f"Extraheer (en vul bij Bijbelverwijzingen zoals 'Johannes 1:19-29' of '1 Korinthe 15' uit eigen Bijbelkennis aan tot) "
+        f"maximaal {max_terms} woorden of korte begrippen die lastig of homofoon-gevoelig zijn voor Nederlandse spraakherkenning:\n"
+        "1. Naam van de voorganger (bijv. Van der Ham, Arie van Vught)\n"
+        "2. Preekthema / 2-3 kernwoorden (bijv. Lam van God, Grote Verzoendag)\n"
+        "3. Bijbelboeken & Bijbelse namen uit de opgegeven schriftlezing (bijv. Bethanië, Jordaan, Elia, Levieten, Farizeeën, Kefas, Izaäk)\n"
+        "4. Bijzondere diensten of collectes (bijv. Oudjaarsavond, diaconie, Advent)\n"
+        "Sla termen over die al in de basiswoordenlijst staan en negeer standaard liturgie-ruis "
+        "(Welkom, Collecte, 10:00, Liedboek, Psalm, vers, Amen).\n"
+        "Geef UITSLUITEND een komma-gescheiden lijst terug — geen uitleg, geen nummering, geen markdown."
+    )
+    user_prompt = (
+        f"Basiswoordenlijst (NIET herhalen): {base_glossary}\n\n"
+        f"Liturgie:\n{clipped_liturgy}"
+    )
+
+    try:
+        global ollama_ready
+        if not ollama_ready:
+            await ensure_ollama_ready()
+        response = await client.chat(
+            model=OLLAMA_MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            options={"temperature": 0.0, "num_ctx": 4096, "num_predict": 160, "use_mmap": OLLAMA_USE_MMAP},
+            keep_alive=-1,
+        )
+        raw_out = (response.get("message", {}).get("content") or "").strip()
+        parsed = _parse_glossary_terms(raw_out)
+        terms = _deduplicate_glossary_terms(parsed, base_glossary_text=base_glossary, max_terms=max_terms)
+        if terms:
+            logging.info(f"[Glossary] Extracted {len(terms)} terms via Ollama ({OLLAMA_MODEL}): {terms}")
+            return {"status": "ok", "source": "ollama", "terms": terms}
+    except Exception as e:
+        logging.warning(f"[Glossary] Ollama extraction failed ({type(e).__name__}: {e}); using local fallback.")
+
+    fallback_terms = _extract_glossary_fallback(liturgy_text, base_glossary_text=base_glossary, max_terms=min(12, max_terms))
+    logging.info(f"[Glossary] Extracted {len(fallback_terms)} terms via local fallback: {fallback_terms}")
+    return {"status": "ok", "source": "fallback", "terms": fallback_terms}
+
 def auto_shutdown():
     print(f"SHUTDOWN TIMER: Active. Server will shut down after {MAX_RUN_TIME/60:.1f} minutes of inactivity.")
     
@@ -304,6 +433,41 @@ def auto_shutdown():
 
 threading.Thread(target=auto_shutdown, daemon=True).start()
 
+DUTCH_FUNCTION_WORDS = {
+    "het", "een", "van", "dat", "niet", "maar", "zijn",
+    "voor", "moeten", "moet", "worden", "altijd", "bidden", "wereld", "behouden",
+}
+
+
+def _looks_untranslated(source_nl: str, translated: str, target_lang: str) -> bool:
+    """Detect when a non-Dutch target translation still contains untranslated Dutch text."""
+    if not source_nl or not translated or not target_lang:
+        return False
+    target_code = target_lang.split("-")[0].lower().strip()
+    if target_code == "nl":
+        return False
+
+    src_words = re.findall(r"[a-zA-ZÀ-ÿ]+", source_nl.lower())
+    if len(src_words) < 5:
+        return False
+    trans_words = re.findall(r"[a-zA-ZÀ-ÿ]+", translated.lower())
+    if not trans_words:
+        return False
+
+    src_set = set(src_words)
+    trans_set = set(trans_words)
+    overlap = len(src_set & trans_set) / len(src_set)
+    if overlap > 0.55:
+        return True
+
+    if target_code == "en":
+        nl_hits = sum(1 for w in trans_set if w in DUTCH_FUNCTION_WORDS)
+        if nl_hits >= 3:
+            return True
+
+    return False
+
+
 async def translate_text(text: str, target_lang: str, source_lang: str, prev_context: str = ""):
     if not text or "***" in text:
         return text
@@ -364,6 +528,28 @@ async def translate_text(text: str, target_lang: str, source_lang: str, prev_con
             retry_cleaned = clean_translation_meta(retry_resp['message']['content'].strip())
             if retry_cleaned:
                 cleaned = retry_cleaned
+
+        if source_code == "nl" and _looks_untranslated(text, cleaned, target_code):
+            logging.warning(
+                f"[Ollama] Untranslated Dutch detected in {target_code} output: '{cleaned}'. Retrying once with temperature=0.2."
+            )
+            untrans_user_message = (
+                f"{user_message}\n"
+                f"CRITICAL: Your previous output still contained Dutch. "
+                f"Translate EVERY Dutch word into natural {target_lang_name} now."
+            )
+            untrans_resp = await client.chat(
+                model=OLLAMA_MODEL,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": untrans_user_message},
+                ],
+                options={"temperature": 0.2, "num_ctx": 2048, "num_predict": num_predict, "use_mmap": OLLAMA_USE_MMAP},
+                keep_alive=-1,
+            )
+            untrans_cleaned = clean_translation_meta(untrans_resp['message']['content'].strip())
+            if untrans_cleaned and not is_expansion_anomaly(text, untrans_cleaned, target_code):
+                cleaned = untrans_cleaned
 
         trans_elapsed = time.time() - t_trans_start
         logging.info(f"[Ollama] Translated ({source_code}->{target_code}) in {trans_elapsed:.3f}s: '{cleaned}'")
@@ -480,7 +666,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     }
                     
                     prompt_parts = []
-                    glossary_text = (config.get("glossary_text") or "").strip()
+                    glossary_text = _truncate_glossary_text((config.get("glossary_text") or "").strip(), max_chars=MAX_GLOSSARY_CHARS)
                     if glossary_text:
                         prompt_parts.append(glossary_text)
                     if last_transcript:

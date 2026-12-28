@@ -314,14 +314,17 @@ async def api_extract_glossary(payload: dict):
     clipped_liturgy = liturgy_text[:6000]
     system_prompt = (
         "Je bent een strikte Nederlandse terminologie-extractor voor spraakherkenning (Whisper) in een kerkdienst.\n"
-        f"Extraheer (en vul bij Bijbelverwijzingen zoals 'Johannes 1:19-29' of '1 Korinthe 15' uit eigen Bijbelkennis aan tot) "
-        f"maximaal {max_terms} woorden of korte begrippen die lastig of homofoon-gevoelig zijn voor Nederlandse spraakherkenning:\n"
-        "1. Naam van de voorganger (bijv. Van der Ham, Arie van Vught)\n"
-        "2. Preekthema / 2-3 kernwoorden (bijv. Lam van God, Grote Verzoendag)\n"
-        "3. Bijbelboeken & Bijbelse namen uit de opgegeven schriftlezing (bijv. Bethanië, Jordaan, Elia, Levieten, Farizeeën, Kefas, Izaäk)\n"
-        "4. Bijzondere diensten of collectes (bijv. Oudjaarsavond, diaconie, Advent)\n"
+        f"Extraheer maximaal {max_terms} woorden of korte begrippen die lastig of homofoon-gevoelig zijn voor Nederlandse spraakherkenning, "
+        "uit de volgende categorieën:\n"
+        "1. Namen van voorgangers, sprekers, gemeenteleden, organisaties of plaatsen.\n"
+        "2. Preekthema en korte theologische kernbegrippen of feestdagen uit de tekst.\n"
+        "3. Bijbelboeken en Bijbelse persoons- en plaatsnamen die in de tekst of in een expliciet daarin genoemd Bijbelgedeelte voorkomen.\n"
+        "4. Specifieke namen van bijzondere diensten, doelen of collectes.\n"
+        "STRIKTE ANTI-HALLUCINATIEREGEL: Neem UITSLUITEND termen op die letterlijk in de onderstaande liturgie staan "
+        "(of directe Bijbelse eigennamen uit een expliciet daarin genoemd Bijbelgedeelte). "
+        "Verzin of kopieer NOOIT namen of termen die niet in de aangeleverde liturgie voorkomen.\n"
         "Sla termen over die al in de basiswoordenlijst staan en negeer standaard liturgie-ruis "
-        "(Welkom, Collecte, 10:00, Liedboek, Psalm, vers, Amen).\n"
+        "(zoals begroetingen, tijdstippen, liednummers en algemene kopjes).\n"
         "Geef UITSLUITEND een komma-gescheiden lijst terug — geen uitleg, geen nummering, geen markdown."
     )
     user_prompt = (

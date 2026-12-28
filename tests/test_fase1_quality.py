@@ -183,8 +183,11 @@ class TestFase1QualityImprovements(unittest.TestCase):
         base_glos = "Here Jezus, Johannes, diaconie"
 
         # 1. Ollama success path
+        captured_system_prompts = []
+
         async def fake_chat_ok(model, messages, options=None, keep_alive=None):
             self.assertEqual(options["temperature"], 0.0)
+            captured_system_prompts.append(messages[0]["content"])
             return {
                 "message": {
                     "content": "Van der Ham, Lam van God, Johannes de Doper, Bethanië, Jordaan, Elia, Johannes, Welkom, Collecte"
@@ -198,6 +201,19 @@ class TestFase1QualityImprovements(unittest.TestCase):
             "base_glossary": base_glos,
             "max_terms": 15,
         }))
+        self.assertEqual(len(captured_system_prompts), 1)
+        sys_prompt = captured_system_prompts[0]
+        self.assertIn("Verzin of kopieer NOOIT", sys_prompt)
+        for forbidden_example in (
+            "Van der Ham", "Arie van Vught", "Kefas", "Izaäk",
+            "Oudjaarsavond", "Bethanië", "Farizeeën", "Grote Verzoendag",
+            "Lam van God", "Jordaan", "Elia", "Levieten", "Johannes 1:19-29", "1 Korinthe 15",
+        ):
+            self.assertNotIn(
+                forbidden_example,
+                sys_prompt,
+                f"Forbidden hardcoded example '{forbidden_example}' must not appear in /extract-glossary system_prompt",
+            )
         self.assertEqual(res_ok["status"], "ok")
         self.assertEqual(res_ok["source"], "ollama")
         self.assertIn("Van der Ham", res_ok["terms"])

@@ -90,15 +90,19 @@ class TestFase1QualityImprovements(unittest.TestCase):
     # Spec 1A & 1B: SpGlos.txt, Glossary Fallback, PDF, & 620-char Guard
     # ------------------------------------------------------------------
     def test_spglos_fase1a_budget_and_terms(self):
-        """SpGlos.txt has 36 deduplicated terms, <= 400 chars, and leaves room for ~12 dynamic terms under 620 chars."""
+        """SpGlos.txt has 38 deduplicated terms, <= 420 chars, includes collectes & gaat voor, and leaves room under 620 chars."""
         with open("SpGlos.txt", "r", encoding="utf-8") as f:
             raw = f.read().strip()
         entries = [e.strip() for e in raw.split(",") if e.strip()]
-        self.assertEqual(len(entries), 36)
-        self.assertLessEqual(len(raw), 400)
+        self.assertEqual(len(entries), 38)
+        self.assertLessEqual(len(raw), 420)
         self.assertEqual(len(entries), len({e.lower() for e in entries}))
         self.assertNotIn("lijden", {e.lower() for e in entries})
-        for expected in ("Sela", "Israël", "David", "Heere", "Verlosser", "Schepper", "vergeving", "diaconie", "kindernevendienst", "Immanuël", "Jeruzalem", "Advent"):
+        for expected in (
+            "Sela", "Israël", "David", "Heere", "Verlosser", "Schepper", "vergeving",
+            "diaconie", "kindernevendienst", "Immanuël", "Jeruzalem", "Advent",
+            "collecte", "collectes", "gaat voor",
+        ):
             self.assertIn(expected, entries)
 
     def test_glossary_fallback_deduplication_and_budget(self):
@@ -119,9 +123,26 @@ class TestFase1QualityImprovements(unittest.TestCase):
         self.assertTrue(len(terms) >= 4, f"Expected >= 4 fallback terms, got {terms}")
         self.assertLessEqual(len(terms), 12)
         low_terms = {t.lower() for t in terms}
-        # Noise and base glossary terms must be excluded
+        # Noise, songbook abbreviations, and base glossary terms must be excluded
         for excluded in ("welkom", "collecte", "psalm", "amen", "diaconie", "johannes", "schootse kerk"):
             self.assertNotIn(excluded, low_terms)
+
+        # Songbook abbreviations must be filtered by both deduplicate_against_base and extract_glossary_fallback
+        songbook_filtered = deduplicate_against_base(
+            ["LvdK", "KOPW", "OPW", "DNP", "Ps", "HH", "LB", "Gz", "NGB", "WK", "Bethanië"],
+            base_glossary_text=base_glos,
+            max_terms=15,
+        )
+        self.assertEqual(songbook_filtered, ["Bethanië"])
+
+        songbook_liturgy = (
+            "Zingen: LvdK 416, KOPW 12, OPW 687, DNP 121, Ps 23, HH 42, LB 301, Gz 15, NGB 1, WK 8.\n"
+            "Voorganger: ds. Van der Ham over Bethanië."
+        )
+        fb_songbook = extract_glossary_fallback(songbook_liturgy, base_glossary_text=base_glos, max_terms=12)
+        fb_low = {t.lower() for t in fb_songbook}
+        for abbr in ("lvdk", "kopw", "opw", "dnp", "ps", "hh", "lb", "gz", "ngb", "wk"):
+            self.assertNotIn(abbr, fb_low, f"Songbook abbreviation '{abbr}' must not leak into fallback terms: {fb_songbook}")
         # Key liturgy proper names must be extracted
         self.assertTrue(
             any("van der ham" in t.lower() for t in terms),
@@ -204,6 +225,8 @@ class TestFase1QualityImprovements(unittest.TestCase):
         self.assertEqual(len(captured_system_prompts), 1)
         sys_prompt = captured_system_prompts[0]
         self.assertIn("Verzin of kopieer NOOIT", sys_prompt)
+        self.assertIn("liedbundel-afkortingen", sys_prompt)
+        self.assertIn("datums", sys_prompt)
         for forbidden_example in (
             "Van der Ham", "Arie van Vught", "Kefas", "Izaäk",
             "Oudjaarsavond", "Bethanië", "Farizeeën", "Grote Verzoendag",

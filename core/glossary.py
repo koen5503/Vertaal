@@ -20,6 +20,8 @@ LITURGY_NOISE_WORDS = {
     "januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus",
     "september", "oktober", "november", "december", "maandag", "dinsdag",
     "woensdag", "donderdag", "vrijdag", "zaterdag",
+    # Nederlandse liedbundel-afkortingen
+    "lvdk", "kopw", "opw", "dnp", "hh", "lb", "ps", "gz", "ngb", "wk",
 }
 
 DUTCH_COMMON_LONG_WORDS = {

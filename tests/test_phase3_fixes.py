@@ -128,19 +128,19 @@ class TestPhase3Fixes(unittest.TestCase):
         lowered = [e.lower() for e in entries]
         self.assertEqual(len(lowered), len(set(lowered)), f"Duplicate entries found in SpGlos.txt: {entries}")
 
-        # Verify required church/biblical terms (36-term Fase 1A SpGlos.txt) and Whisper 224-token initial_prompt budget
+        # Verify required church/biblical terms (38-term SpGlos.txt) and Whisper 224-token initial_prompt budget
         required_terms = [
             "Here Jezus", "Heere", "Heilige Geest", "Messias", "Redder", "Verlosser",
             "Schepper", "Immanuël", "genade", "barmhartigheid", "vergeving", "Sela",
-            "diaconie", "kindernevendienst", "collecte", "keycord", "biddend", "de engel",
-            "Israël", "Jeruzalem", "David", "Jesaja", "Lucas", "Johannes", "Matteüs",
-            "Advent", "Schootse Kerk", "Schootskwartier", "Schoorsveld", "Red een Kind",
+            "diaconie", "kindernevendienst", "collecte", "collectes", "gaat voor", "keycord",
+            "biddend", "de engel", "Israël", "Jeruzalem", "David", "Jesaja", "Lucas", "Johannes",
+            "Matteüs", "Advent", "Schootse Kerk", "Schootskwartier", "Schoorsveld", "Red een Kind",
         ]
         for term in required_terms:
             self.assertIn(term, entries, f"Required term '{term}' missing from SpGlos.txt")
-        self.assertEqual(len(entries), 36, f"Expected 36 terms in SpGlos.txt, got {len(entries)}")
+        self.assertEqual(len(entries), 38, f"Expected 38 terms in SpGlos.txt, got {len(entries)}")
         self.assertNotIn("lijden", lowered, "Biased term 'lijden' must be excluded from SpGlos.txt")
-        self.assertLessEqual(len(raw), 400, f"SpGlos.txt too long ({len(raw)} chars > 400)")
+        self.assertLessEqual(len(raw), 420, f"SpGlos.txt too long ({len(raw)} chars > 420)")
         est_tokens = len(raw.split()) * 2
         self.assertLessEqual(est_tokens, 150, f"SpGlos.txt estimated tokens too high ({est_tokens} > 150)")
 

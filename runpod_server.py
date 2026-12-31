@@ -84,7 +84,10 @@ except ImportError:
         return terms
 
     def _deduplicate_glossary_terms(extra_terms: List[str], base_glossary_text: str = "", max_terms: int = 15) -> List[str]:
-        noise = {"welkom", "collecte", "liedboek", "psalm", "vers", "amen", "liturgie", "zondag", "dienst", "kerk"}
+        noise = {
+            "welkom", "collecte", "liedboek", "psalm", "vers", "amen", "liturgie", "zondag", "dienst", "kerk",
+            "lvdk", "kopw", "opw", "dnp", "hh", "lb", "ps", "gz", "ngb", "wk",
+        }
         base_set = {t.strip().lower() for t in (base_glossary_text or "").split(",") if t.strip()}
         result: List[str] = []
         seen = set(base_set)
@@ -324,7 +327,7 @@ async def api_extract_glossary(payload: dict):
         "(of directe Bijbelse eigennamen uit een expliciet daarin genoemd Bijbelgedeelte). "
         "Verzin of kopieer NOOIT namen of termen die niet in de aangeleverde liturgie voorkomen.\n"
         "Sla termen over die al in de basiswoordenlijst staan en negeer standaard liturgie-ruis "
-        "(zoals begroetingen, tijdstippen, liednummers en algemene kopjes).\n"
+        "(zoals begroetingen, datums, tijdstippen, liednummers, liedbundel-afkortingen en algemene kopjes).\n"
         "Geef UITSLUITEND een komma-gescheiden lijst terug — geen uitleg, geen nummering, geen markdown."
     )
     user_prompt = (

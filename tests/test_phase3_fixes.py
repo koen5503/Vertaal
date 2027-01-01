@@ -202,9 +202,11 @@ class TestPhase3Fixes(unittest.TestCase):
         # Isolated "Here Jezus" (2 words matching glossary_phrases) must be filtered out!
         self.assertNotIn("Here Jezus", col1_texts)
         self.assertEqual(col1_texts, ["De Here Jezus opent onze ogen vandaag.", "Wij danken U voor Uw genade."])
-        # Prompt 1 has glossary_text; Prompt 3 combines glossary_text + last_transcript
-        self.assertEqual(captured_prompts[0], "Here Jezus, genade")
-        self.assertIn("Here Jezus, genade", captured_prompts[2])
+        # Prompt 1 includes core/glossary terms; Prompt 3 combines glossary + last_transcript within 220 tokens
+        self.assertIn("Here Jezus", captured_prompts[0])
+        self.assertIn("genade", captured_prompts[0])
+        self.assertIn("Here Jezus", captured_prompts[2])
+        self.assertIn("genade", captured_prompts[2])
         self.assertIn("De Here Jezus opent onze ogen vandaag.", captured_prompts[2])
 
     def test_m3_telemetry_html_vu_meter_scaling(self):

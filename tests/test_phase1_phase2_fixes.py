@@ -318,14 +318,17 @@ class TestPhase1TranslationQuality(unittest.TestCase):
         asyncio.run(mod.websocket_endpoint(MockWS()))
 
         self.assertEqual(len(captured_prompts), 2)
-        self.assertEqual(captured_prompts[0], glossary)
+        for term in ("Here Jezus", "Gabriël", "de engel", "Matteüs", "Lucas"):
+            self.assertIn(term, captured_prompts[0])
         second_prompt = captured_prompts[1]
-        self.assertTrue(second_prompt.startswith(glossary + " "))
-        tail_part = second_prompt[len(glossary) + 1:]
-        self.assertLessEqual(len(tail_part), 300)
-        self.assertGreater(len(tail_part), 200)
-        self.assertTrue(tail_part.endswith("preekwoord79"))
-        self.assertTrue(tail_part.split()[0].startswith("preekwoord"))
+        for term in ("Here Jezus", "Gabriël", "de engel", "Matteüs", "Lucas"):
+            self.assertIn(term, second_prompt)
+        # Dynamic prompt enforces <= 220 tokens total so long_seg_1 (>900 chars) is trimmed cleanly
+        from core.glossary import MAX_WHISPER_PROMPT_TOKENS, count_prompt_tokens
+        self.assertLessEqual(count_prompt_tokens(second_prompt), MAX_WHISPER_PROMPT_TOKENS)
+        self.assertIn("preekwoord79", second_prompt)
+        self.assertTrue(second_prompt.endswith("preekwoord79"))
+        self.assertNotIn("preekwoord0 ", second_prompt)
 
     def test_translator_local_retries_strictly_on_bible_expansion_hallucination(self):
         calls = []

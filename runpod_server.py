@@ -39,13 +39,39 @@ from core.translation import (
 try:
     from core.glossary import (
         MAX_GLOSSARY_CHARS,
+        MAX_WHISPER_PROMPT_TOKENS,
+        build_dynamic_whisper_prompt,
         deduplicate_against_base as _deduplicate_glossary_terms,
         extract_glossary_fallback as _extract_glossary_fallback,
+        load_word_bank,
         parse_glossary_terms as _parse_glossary_terms,
         truncate_glossary_text as _truncate_glossary_text,
     )
 except ImportError:
     MAX_GLOSSARY_CHARS = 620
+    MAX_WHISPER_PROMPT_TOKENS = 220
+
+    def load_word_bank(path: str = "kerk_woordenbank.json"):
+        return {}
+
+    def build_dynamic_whisper_prompt(
+        extra_glossary_terms=None,
+        base_glossary_text: str = "",
+        last_transcript: str = "",
+        recent_texts=None,
+        current_module: str = "opening_liturgie",
+        word_bank=None,
+        tokenizer=None,
+        max_tokens: int = MAX_WHISPER_PROMPT_TOKENS,
+    ):
+        parts = []
+        g = _truncate_glossary_text((base_glossary_text or "").strip(), max_chars=MAX_GLOSSARY_CHARS)
+        if g:
+            parts.append(g)
+        if last_transcript:
+            parts.append(_trim_prev_context(last_transcript, max_chars=300))
+        prompt = " ".join(parts).strip()
+        return prompt, current_module, {"glossary_tokens": 0, "prev_tokens": 0, "total_tokens": 0, "module": current_module}
 
     def _truncate_glossary_text(glossary_text: str, max_chars: int = MAX_GLOSSARY_CHARS) -> str:
         text = (glossary_text or "").strip()
@@ -138,6 +164,7 @@ def _resolve_ollama_use_mmap() -> bool:
     return False
 
 OLLAMA_USE_MMAP = _resolve_ollama_use_mmap()
+WORD_BANK = load_word_bank()
 
 def resolve_whisper_model_path(model_name_or_path: str) -> Optional[str]:
     """Resolve local flat model directory in /root/models, /workspace/models or filesystem if present."""
@@ -574,6 +601,7 @@ async def websocket_endpoint(websocket: WebSocket):
     # Track prompt context for sliding window
     last_transcript = ""
     recent_final_segments: deque = deque(maxlen=3)
+    active_liturgy_module = "opening_liturgie"
     current_seg_id = None
     current_status = "final"
     current_sample_width = 4
@@ -601,6 +629,7 @@ async def websocket_endpoint(websocket: WebSocket):
         "back_trans_source": "trans1",
         "glossary_text": "",
         "glossary_phrases": [],
+        "extra_glossary_terms": [],
     }
     
     try:
@@ -671,14 +700,24 @@ async def websocket_endpoint(websocket: WebSocket):
                         "condition_on_previous_text": False,
                     }
                     
-                    prompt_parts = []
-                    glossary_text = _truncate_glossary_text((config.get("glossary_text") or "").strip(), max_chars=MAX_GLOSSARY_CHARS)
-                    if glossary_text:
-                        prompt_parts.append(glossary_text)
-                    if last_transcript:
-                        prompt_parts.append(_trim_prev_context(last_transcript, max_chars=300))
-                    if prompt_parts:
-                        transcribe_args["initial_prompt"] = " ".join(prompt_parts).strip()
+                    prompt_text, new_module, prompt_stats = build_dynamic_whisper_prompt(
+                        extra_glossary_terms=config.get("extra_glossary_terms") or None,
+                        base_glossary_text=(config.get("glossary_text") or "").strip(),
+                        last_transcript=last_transcript,
+                        recent_texts=list(recent_final_segments),
+                        current_module=active_liturgy_module,
+                        word_bank=WORD_BANK,
+                        tokenizer=getattr(model, "hf_tokenizer", None),
+                        max_tokens=MAX_WHISPER_PROMPT_TOKENS,
+                    )
+                    if new_module != active_liturgy_module:
+                        logging.info(
+                            f"[Whisper Prompt] Module switched: {active_liturgy_module} -> {new_module} "
+                            f"(tot={prompt_stats.get('total_tokens', 0)} tok)"
+                        )
+                        active_liturgy_module = new_module
+                    if prompt_text:
+                        transcribe_args["initial_prompt"] = prompt_text
                         
                     t_stt_start = time.time()
                     loop = asyncio.get_running_loop()

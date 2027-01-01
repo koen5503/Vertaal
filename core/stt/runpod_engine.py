@@ -1721,6 +1721,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                     self.config_dirty = False
                     _glos_text = getattr(self.engine, 'glossary_text', "")
                     _glos_phrases = getattr(self.engine, 'glossary_phrases', [])
+                    _extra_terms = getattr(self.engine, 'extra_glossary_terms', [])
                     _bts = getattr(self.engine, 'back_trans_source', "trans1")
                     await ws.send(json.dumps({
                         "action": "config",
@@ -1735,6 +1736,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                         "back_trans_source": _bts if isinstance(_bts, str) and _bts in ("trans1", "trans2", "trans3") else "trans1",
                         "glossary_text": _glos_text if isinstance(_glos_text, str) else "",
                         "glossary_phrases": list(_glos_phrases) if isinstance(_glos_phrases, (list, tuple)) else [],
+                        "extra_glossary_terms": list(_extra_terms) if isinstance(_extra_terms, (list, tuple)) else [],
                     }))
                     print(f"[RunPod] Connected & Session timer reset ({int(self.engine.initial_session_window_minutes)}m sliding window started).")
 
@@ -2001,6 +2003,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                             self.config_dirty = False
                             _glos_text = getattr(self.engine, 'glossary_text', "")
                             _glos_phrases = getattr(self.engine, 'glossary_phrases', [])
+                            _extra_terms = getattr(self.engine, 'extra_glossary_terms', [])
                             _bts = getattr(self.engine, 'back_trans_source', "trans1")
                             await ws.send(json.dumps({
                                 "action": "config",
@@ -2014,6 +2017,7 @@ class RunPodSTTEngine(BaseSTTEngine):
                                 "back_trans_source": _bts if isinstance(_bts, str) and _bts in ("trans1", "trans2", "trans3") else "trans1",
                                 "glossary_text": _glos_text if isinstance(_glos_text, str) else "",
                                 "glossary_phrases": list(_glos_phrases) if isinstance(_glos_phrases, (list, tuple)) else [],
+                                "extra_glossary_terms": list(_extra_terms) if isinstance(_extra_terms, (list, tuple)) else [],
                             }))
                             print("[RunPod] Synced updated config live to RunPod server.")
 

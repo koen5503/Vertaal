@@ -65,6 +65,8 @@ def main():
         f"templates{sep}templates",
         f"SpGlos.txt{sep}.",
     ]
+    if os.path.exists("kerk_woordenbank.json"):
+        data_files.append(f"kerk_woordenbank.json{sep}.")
     
     # Optionally include credentials if they exist
     if os.path.exists("ondertitels-486017-0ee48ab1ba8d.json"):

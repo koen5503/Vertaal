@@ -1,0 +1,139 @@
+{
+  "version": "1.0",
+  "description": "Externe Nederlandse kerkelijke en Bijbelse woordenbank voor dynamische Whisper prompt-selectie (<= 220 BPE-tokens totaal).",
+  "token_budget": {
+    "max_whisper_tokens": 220,
+    "core_max_tokens": 45,
+    "pdf_max_tokens": 45,
+    "dynamic_max_tokens": 48,
+    "min_prev_context_tokens": 80
+  },
+  "core": [
+    "Here Jezus",
+    "Heere",
+    "Heer",
+    "Heilige Geest",
+    "genade",
+    "bidden",
+    "aanbidden",
+    "collecte",
+    "collectes",
+    "gaat voor",
+    "dominee",
+    "verkondiging",
+    "Schootse Kerk"
+  ],
+  "bible_books_nl": [
+    "Genesis", "Exodus", "Leviticus", "Numeri", "Deuteronomium",
+    "Jozua", "Rechters", "Richteren", "Ruth", "1 Samuël", "2 Samuël",
+    "1 Koningen", "2 Koningen", "1 Kronieken", "2 Kronieken",
+    "Ezra", "Nehemia", "Ester", "Job", "Psalmen", "Psalm", "Spreuken",
+    "Prediker", "Hooglied", "Jesaja", "Jeremia", "Klaagliederen",
+    "Ezechiël", "Daniël", "Hosea", "Joël", "Amos", "Obadja", "Jona",
+    "Micha", "Nahum", "Habakuk", "Sefanja", "Haggai", "Zacharia", "Maleachi",
+    "Matteüs", "Marcus", "Lucas", "Johannes", "Handelingen", "Romeinen",
+    "1 Korintiërs", "2 Korintiërs", "Galaten", "Efeziërs", "Filippenzen",
+    "Kolossenzen", "1 Tessalonicenzen", "2 Tessalonicenzen",
+    "1 Timoteüs", "2 Timoteüs", "Titus", "Filemon", "Hebreeën",
+    "Jakobus", "1 Petrus", "2 Petrus", "1 Johannes", "2 Johannes",
+    "3 Johannes", "Judas", "Openbaring"
+  ],
+  "modules": {
+    "opening_liturgie": {
+      "description": "Opening, welkom, mededelingen, collecte, zusterkerken, votum en groet (standaard actief bij start dienst).",
+      "triggers": [
+        "welkom", "avond", "morgen", "gezamenlijke", "dienst", "mededeling",
+        "mededelingen", "diaconie", "collecte", "collectes", "collectezak",
+        "voorgaan", "stilte", "groet", "votum", "zuster", "kerkenraad", "orgel"
+      ],
+      "terms": [
+        "votum en groet",
+        "diaconie",
+        "collectezak",
+        "Emmaüskerk",
+        "Jacobuskerk",
+        "kerkenraad",
+        "ouderling",
+        "diaken",
+        "kindernevendienst",
+        "Schootskwartier",
+        "Schoorsveld",
+        "Red een Kind",
+        "voorganger",
+        "gezegende dienst"
+      ]
+    },
+    "schrift_evangelie": {
+      "description": "Schriftlezing, Bijbelboeken, Bijbelse geografie en kernbegrippen uit het evangelie.",
+      "triggers": [
+        "lees", "lezen", "psalm", "marcus", "matteüs", "lucas", "johannes",
+        "jona", "jesaja", "schriftlezing", "bijbel", "evangelie", "meer",
+        "boot", "schip", "golven", "storm", "discipelen", "leerlingen",
+        "meester", "kussen", "water", "wind", "profeet"
+      ],
+      "terms": [
+        "Genezaret",
+        "Galilea",
+        "Kapernaüm",
+        "discipelen",
+        "Meester",
+        "Farizeeën",
+        "schriftgeleerden",
+        "gelijkenis",
+        "Israël",
+        "Jeruzalem",
+        "Jona",
+        "voorsteven",
+        "gehoorzamen",
+        "wonder"
+      ]
+    },
+    "preek_theologie": {
+      "description": "Verkondiging en theologische kernbegrippen.",
+      "triggers": [
+        "preek", "verkondiging", "geloof", "ongeloof", "hoop", "liefde",
+        "koninkrijk", "eeuwig", "troon", "zonde", "kruis", "opstanding",
+        "angst", "angstig", "schrik", "vertrouwen", "redder", "verlosser"
+      ],
+      "terms": [
+        "Messias",
+        "Redder",
+        "Verlosser",
+        "Schepper",
+        "Immanuël",
+        "barmhartigheid",
+        "vergeving",
+        "trouw",
+        "gerechtigheid",
+        "heiligheid",
+        "almachtig",
+        "ontferming",
+        "schepping",
+        "verbond"
+      ]
+    },
+    "gebed_zegen": {
+      "description": "Gebed, voorbede, Onze Vader, zegen en slotlied.",
+      "triggers": [
+        "bidden", "gebed", "danken", "dank", "voorbede", "vader", "hemel",
+        "brood", "vergeef", "amen", "zegen", "slotlied", "laatste", "lied",
+        "zingen", "prijzen", "aanbidden", "staande"
+      ],
+      "terms": [
+        "Ga met God",
+        "biddend",
+        "voorbede",
+        "dankgebed",
+        "Onze Vader",
+        "nodig hebben",
+        "vergeving",
+        "zegenen",
+        "opwekking",
+        "pastoraat",
+        "troost",
+        "nabijheid",
+        "eenheid"
+      ]
+    }
+  }
+}

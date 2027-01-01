@@ -7,6 +7,7 @@ puntenv
 __pycache__
 *.pyc
 *.json
+!kerk_woordenbank.json
 !tests/fixtures/*.json
 !tests/fixtures/**/*.json
 dist/
